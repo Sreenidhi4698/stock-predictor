@@ -13,6 +13,7 @@ import portfolio as pf
 import exits as ex
 import thesis as th
 import news_feeds as nf
+import digest as dg
 import signals as sig
 
 app = FastAPI(title="Nexus Quant Engine API")
@@ -660,3 +661,17 @@ async def health():
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "error": err,
     }
+
+
+# --- TODAY: the daily digest ---
+# Quiet by default. The ranking is built on 12-month momentum and barely moves
+# overnight, so a feed that manufactures an item every day would train you to
+# ignore it. This speaks only when something actually changed.
+
+@app.get("/api/today")
+async def get_today():
+    try:
+        return dg.build(get_engine())
+    except Exception as e:
+        print(f"Digest error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to build digest.")

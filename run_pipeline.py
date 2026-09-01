@@ -65,6 +65,7 @@ STAGES = [
     ("thesis",    ["thesis.py", "--top", "50"],         "Build and store theses for the shortlist"),
     ("scorecard", ["prediction_log.py", "--scorecard"], "Print live track record"),
     ("exits",     ["exits.py", "--check"],              "Review holdings against the exit policy"),
+    ("digest",    ["digest.py"],                        "Assemble the daily Today digest"),
 ]
 
 SCHEMA = """
