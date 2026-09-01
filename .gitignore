@@ -1,0 +1,19 @@
+# The UI is its own repository, deployed separately to Vercel.
+quant-frontend/
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Pipeline run logs — regenerated nightly.
+logs/
+
+# Trained model artefacts. Rebuilt by `run_pipeline.py --only train`, and large
+# enough that versioning them would dominate the repository.
+saved_models/*.json
+
+.env
+*.local
+.DS_Store
+update_market.bat.bak
