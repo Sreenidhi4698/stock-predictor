@@ -54,6 +54,7 @@ LOG_DIR = os.path.join(HERE, "logs")
 #     replaces the model that made the calls.
 STAGES = [
     ("ingest",    ["ingest.py"],                       "Fetch prices, news, macro"),
+    ("repair",    ["ingest.py", "--repair"],            "Re-fetch tickers missing the latest bar"),
     ("features",  ["features.py"],                     "Recompute indicators and targets"),
     ("verify",    ["verify_data.py"],                  "Assert the latest bar actually landed"),
     ("universe",  ["bhavcopy.py", "--backfill-recent"], "Point-in-time NSE universe"),

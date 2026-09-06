@@ -219,6 +219,74 @@ def ingest_news(ticker, engine):
     except Exception as e:
         print(f"⚠️ News mapping failed for {ticker}: {e}")
 
+def repair_missing_bars(engine, max_passes=3, delay=1.0):
+    """Re-fetch tickers whose latest bar lags the rest of the market.
+
+    Why this exists
+    ---------------
+    Yahoo settles the previous session's bar gradually. The nightly job starts
+    at 08:30 and walks the registry alphabetically for ~75 minutes, so the names
+    processed first are asked for a bar that has not settled yet and come back
+    with a null close, which ingest_prices correctly drops. Observed 4-5 Sep
+    2026: the first ~181 tickers alphabetically (3MINDIA, AADHARHFC, AARTIIND,
+    ABB...) had no bar for the latest session while everything after did.
+
+    Coverage then sits around 64%, verify refuses to rank on a two-thirds
+    universe, and the pipeline stops — for four consecutive days, in that case.
+
+    The data is not lost, only early. By the time the main loop finishes the
+    session has settled, so simply asking again fixes it. This runs after the
+    main pass and only touches the stragglers, so it costs seconds rather than
+    another full sweep.
+    """
+    for attempt in range(1, max_passes + 1):
+        with engine.connect() as conn:
+            market_latest = conn.execute(text(
+                "SELECT MAX(date) FROM daily_stock_data")).scalar()
+            if not market_latest:
+                return 0
+            # Only chase tickers that are demonstrably alive — they traded within
+            # the last fortnight — so delisted and suspended names are not retried
+            # forever.
+            missing = [r[0] for r in conn.execute(text("""
+                SELECT r.ticker FROM ticker_registry r
+                 WHERE r.is_active = 1
+                   AND EXISTS (SELECT 1 FROM daily_stock_data d
+                                WHERE d.ticker = r.ticker
+                                  AND d.date >= DATE_SUB(:d, INTERVAL 14 DAY)
+                                  AND d.close IS NOT NULL)
+                   AND NOT EXISTS (SELECT 1 FROM daily_stock_data d2
+                                    WHERE d2.ticker = r.ticker AND d2.date = :d
+                                      AND d2.close IS NOT NULL)
+                 ORDER BY r.ticker
+            """), {"d": market_latest}).fetchall()]
+
+        if not missing:
+            print(f"🔧 Repair: every live ticker has a bar for {market_latest}.")
+            return 0
+
+        print(f"🔧 Repair pass {attempt}: {len(missing)} tickers missing "
+              f"{market_latest}; re-fetching...", flush=True)
+        for i, t in enumerate(missing, 1):
+            ingest_prices(t, engine)
+            if i % 50 == 0:
+                print(f"   {i}/{len(missing)}", flush=True)
+            time.sleep(delay)
+
+        with engine.connect() as conn:
+            still = conn.execute(text("""
+                SELECT COUNT(*) FROM ticker_registry r
+                 WHERE r.is_active = 1
+                   AND NOT EXISTS (SELECT 1 FROM daily_stock_data d
+                                    WHERE d.ticker = r.ticker AND d.date = :d
+                                      AND d.close IS NOT NULL)
+            """), {"d": market_latest}).scalar()
+        print(f"   after pass {attempt}: {still} still without a {market_latest} bar")
+        if still <= len(missing) * 0.1:      # converged; the rest are genuinely absent
+            return still
+    return still
+
+
 def process_single_ticker(ticker, engine):
     with engine.connect() as conn:
         exists = conn.execute(text("SELECT 1 FROM ticker_registry WHERE ticker=:t"), {"t": ticker}).fetchone()
@@ -243,7 +311,13 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--ticker', type=str)
+    parser.add_argument('--repair', action='store_true',
+                        help="only re-fetch tickers missing the latest bar")
     args = parser.parse_args()
+
+    if args.repair:
+        repair_missing_bars(engine)
+        raise SystemExit(0)
     
     # ALWAYS pull global macro data on every run
     ingest_macro_data(engine)
@@ -258,5 +332,9 @@ if __name__ == "__main__":
             print(f"\n--- Ingesting: {ticker} ---")
             process_single_ticker(ticker, engine)
             time.sleep(3)
-            
+
+        # The session settles while this loop runs, so the names processed first
+        # were asked too early. Ask again for just those.
+        repair_missing_bars(engine)
+        
     print("\n🏁 Raw Data Processing Complete!")

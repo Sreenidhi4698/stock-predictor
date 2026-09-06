@@ -205,12 +205,38 @@ def resolve_pending(engine):
         with engine.begin() as conn:
             conn.execute(_UPDATE, updates)
 
-    still_pending = len(pending) - len(updates)
+    # A prediction is STRANDED when its TICKER has stopped producing bars while
+    # the rest of the market moved on — delisted, renamed, or suspended. It can
+    # never mature, and left in "pending" it drags the oldest-pending date
+    # backwards and makes the wait look far longer than it is.
+    #
+    # The test is the ticker against the MARKET, not against its own call date:
+    # a prediction made on the most recent bar has simply not had time yet, and
+    # counting that as stranded would flag every fresh call.
+    last_bar = prices.groupby("ticker")["date"].max()
+    market_last = prices["date"].max()
+    stale_cutoff = market_last - pd.Timedelta(days=14)
+    resolved_ids = {u["id"] for u in updates}
+    open_rows = pending[~pending["id"].isin(resolved_ids)]
+    stranded = sum(
+        1 for r in open_rows.itertuples()
+        if last_bar.get(r.ticker) is not None
+        and last_bar[r.ticker] < stale_cutoff
+        and last_bar[r.ticker] <= r.made_on
+    )
+
+    still_pending = len(open_rows) - stranded
     print(f"[resolve] Scored {len(updates)} matured predictions.")
     if still_pending:
-        oldest = pending["made_on"].min().date()
-        print(f"[resolve] {still_pending} still awaiting maturity "
-              f"(oldest made_on {oldest}).")
+        live = [r.made_on for r in open_rows.itertuples()
+                if last_bar.get(r.ticker) is not None
+                and last_bar[r.ticker] >= stale_cutoff]
+        oldest = min(live).date() if live else None
+        print(f"[resolve] {still_pending} awaiting maturity"
+              + (f" (oldest made_on {oldest})." if oldest else "."))
+    if stranded:
+        print(f"[resolve] {stranded} stranded: the ticker stopped producing bars "
+              f"on or before the call date, so they can never mature.")
     return len(updates)
 
 

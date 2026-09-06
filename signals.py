@@ -236,8 +236,21 @@ def rank_universe(engine, horizons=(7, 30), log_predictions=True):
             print(f"  {h}-bar: no scorable rows")
             continue
 
-        as_of = scored["date"].max()
+        # Rank on the most recent date with a usable cross-section, not blindly
+        # on max(date). A partial day — Yahoo settling late, an ingest cut short
+        # — would otherwise either produce a ranking over a third of the market
+        # or freeze the app entirely. Falling back one session is far better
+        # than either.
+        counts = scored.groupby("date")["ticker"].size().sort_index()
+        healthy = counts.max() * 0.80
+        usable = counts[counts >= healthy]
+        as_of = usable.index.max() if len(usable) else counts.index.max()
+
         latest = scored[scored["date"] == as_of].copy()
+        newest = counts.index.max()
+        if as_of != newest:
+            print(f"  {h}-bar: {newest.date()} has only {counts[newest]} names "
+                  f"(need {healthy:.0f}); falling back to {as_of.date()}")
         print(f"  {h}-bar: ranked {len(latest)} names as of {as_of.date()}")
 
         for r in latest.itertuples():

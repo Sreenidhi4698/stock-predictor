@@ -118,12 +118,20 @@ def _new_resolutions(conn):
         resolved = conn.execute(text(
             "SELECT COUNT(*) FROM prediction_log WHERE resolved_on IS NOT NULL")).scalar()
         if pending and not resolved:
-            oldest = conn.execute(text(
-                "SELECT MIN(made_on) FROM prediction_log WHERE resolved_on IS NULL")).scalar()
+            # Base the estimate on the largest recent batch, not on MIN(made_on):
+            # a single stranded call from a delisted ticker would otherwise make
+            # the wait look months longer than it is.
+            row = conn.execute(text("""
+                SELECT made_on, COUNT(*) n FROM prediction_log
+                 WHERE resolved_on IS NULL AND horizon_days = 7
+                 GROUP BY made_on ORDER BY n DESC, made_on ASC LIMIT 1
+            """)).mappings().fetchone()
+            when = row["made_on"] if row else None
             items.append(_item(
                 "scorecard", "ok", "No predictions have matured yet",
-                f"{pending:,} calls are waiting. The first 7-day results are due "
-                f"about nine trading days after {oldest}."))
+                f"{pending:,} calls are waiting."
+                + (f" The largest batch was made on {when}; its 7-day results "
+                   f"are due about nine trading days later." if when else "")))
     return items
 
 
