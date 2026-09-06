@@ -46,7 +46,17 @@ def _normalize_features(df):
     return df
 
 def get_ollama_justification(ticker, row_data, pred_7, pred_30):
-    """Passes the technical data to Qwen 2.5 to generate a beginner-friendly rationale."""
+    """Beginner-friendly rationale from a local model.
+
+    NO LONGER CALLED FROM THE NIGHTLY RUN. It used to run once per ticker inside
+    the prediction loop: ~5s x 500 names = 44 of the 126 minute pipeline, for
+    text that nothing displays. The stock page shows the thesis narrative from
+    thesis.py instead, which is generated on demand and cached, so this was
+    producing 500 paragraphs a night for nobody.
+
+    Kept because it still works and is a reasonable per-ticker explainer; wire
+    it back in behind an explicit flag if the challenger model is ever revived.
+    """
     prompt = f"""You are a friendly, expert financial advisor. Explain stock market data to a beginner investor in simple, plain English.
     
     Current data for {ticker}:
@@ -203,9 +213,10 @@ def train_universal_xgboost():
         shap_json = json.dumps(shap_dict)
         
         print(f" -> {ticker:15} | 7D: {pred_7*100:+.2f}% | 30D: {pred_30*100:+.2f}%")
-        print(f"    Synthesizing LLM context for {ticker}...")
-        
-        justification = get_ollama_justification(ticker, row, pred_7, pred_30)
+
+        # The narrative lives in thesis.py now, generated on demand rather than
+        # 500 times a night for text nobody reads.
+        justification = None
         
         predictions_to_save.append({
             "ticker": ticker, 
@@ -307,8 +318,8 @@ def run_fast_inference(ticker):
     shap_dict = {feat: float(val) for feat, val in zip(features, shap_vals[0])}
     shap_json = json.dumps(shap_dict)
     
-    print(f"    Synthesizing LLM context for {ticker} via Ollama...")
-    justification = get_ollama_justification(ticker, row, pred_7, pred_30)
+    # Same as the bulk path: the explanation is the thesis, built on demand.
+    justification = None
 
     # JIT calls are served to the user too, so they get audited like any other.
     plog.ensure_schema(engine)
