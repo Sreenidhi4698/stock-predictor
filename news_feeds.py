@@ -46,9 +46,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -75,8 +73,7 @@ MACRO_TOPICS = {
 }
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 SCHEMA_SECTOR = """

@@ -7,8 +7,9 @@ import optuna
 import json
 import os
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+from db import get_engine  # connection resolved in one place
+
+
 
 def time_series_split(data, target_col, features):
     data = data.dropna(subset=[target_col] + features)

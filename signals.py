@@ -70,9 +70,7 @@ from sqlalchemy import create_engine, text
 import prediction_log as plog
 from research import build_features, load_panel, MIN_NAMES_PER_DATE
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 MODEL_VERSION = "momentum-v1"
 
@@ -86,8 +84,7 @@ SIGNAL_SPEC = {
 N_DECILES = 10
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 SCHEMA = """

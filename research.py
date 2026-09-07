@@ -41,16 +41,13 @@ from sqlalchemy import create_engine, text
 
 warnings.filterwarnings("ignore")
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 MIN_NAMES_PER_DATE = 30      # a cross-section smaller than this is not a market
 MIN_TRAIN_DATES = 250        # ~1 year before the first evaluation fold
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 # --- FEATURES ----------------------------------------------------------------

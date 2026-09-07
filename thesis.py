@@ -45,9 +45,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 # Momentum carries most of the weight because it is the only pillar with
 # out-of-sample evidence behind it. The rest inform, they do not predict.
@@ -61,8 +59,7 @@ PILLAR_WEIGHTS = {
 VALIDATED = {"momentum"}
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 SCHEMA = """

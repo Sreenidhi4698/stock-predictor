@@ -40,9 +40,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(HERE, "logs")
@@ -86,8 +84,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 """
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 def ensure_schema(engine):

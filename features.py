@@ -4,8 +4,9 @@ import numpy as np
 import argparse
 from sqlalchemy import create_engine, text
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+from db import get_engine  # connection resolved in one place
+
+
 
 def get_active_tickers(engine):
     query = "SELECT ticker FROM ticker_registry WHERE is_active = 1"

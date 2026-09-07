@@ -10,8 +10,9 @@ import shap
 import json
 import prediction_log as plog
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+from db import get_engine  # connection resolved in one place
+
+
 
 # Canonical feature contract. Anything that scores or serves this model must
 # build its inputs through _normalize_features() so the columns cannot drift.

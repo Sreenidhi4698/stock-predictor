@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from gnews import GNews
 from sqlalchemy import create_engine, text
 
+from db import get_engine  # connection resolved in one place
+
 # Import HuggingFace Transformers for Deep NLP
 from transformers import pipeline
 import warnings
@@ -32,8 +34,7 @@ def drop_unsettled_session(df, date_col="date"):
     return df
 
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+
 
 # Initialize FinBERT AI Model Pipeline (Will download ~400MB on first run)
 print("🧠 Loading FinBERT Deep NLP Engine...")

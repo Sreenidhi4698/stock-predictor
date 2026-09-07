@@ -35,17 +35,14 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import bindparam, create_engine, text
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 # Cross-sectional stats (rank IC, decile spread) need a real cross-section.
 # Dates with fewer names than this are skipped rather than reported as noise.
 MIN_NAMES_FOR_CROSS_SECTION = 10
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 SCHEMA = """

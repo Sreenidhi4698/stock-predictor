@@ -55,9 +55,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 # Policy parameters. Deliberately few: every extra knob is another chance to
 # overfit the backtest.
@@ -71,8 +69,7 @@ LTCG_WARN_DAYS = 45          # flag a near-boundary winner this far out
 SEVERITY = {"EXIT": 2, "WARN": 1, "HOLD": 0}
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 # --- RULE EVALUATION (pure; the backtest and the live check share it) --------

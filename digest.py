@@ -34,15 +34,12 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 RECENT_DAYS = 3          # a resolution counts as "new" for this long
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 def _item(kind, severity, title, detail, ticker=None, href=None):

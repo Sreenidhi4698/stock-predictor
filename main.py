@@ -16,6 +16,8 @@ import news_feeds as nf
 import digest as dg
 import signals as sig
 
+from db import get_engine, safe_url  # connection resolved in one place
+
 app = FastAPI(title="Nexus Quant Engine API")
 
 # The UI is deployed on Vercel while this API runs on a home machine, so the
@@ -48,8 +50,7 @@ def _records(df: pd.DataFrame):
     return df.replace({np.nan: None}).astype(object).where(pd.notnull(df), None).to_dict(orient="records")
 
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+
 
 # --- DYNAMIC MASTER DIRECTORY FETCHER ---
 def fetch_live_market_universe():
@@ -658,6 +659,7 @@ async def health():
         "database": db_ok,
         "latest_bar": latest,
         "allowed_origins": ALLOWED_ORIGINS,
+        "database_url": safe_url(),          # password masked
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "error": err,
     }

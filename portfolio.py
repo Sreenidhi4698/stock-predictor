@@ -34,9 +34,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import pandas as pd
 from sqlalchemy import create_engine, text
 
-DB_URL = os.environ.get(
-    "MARKET_DB_URL", "mysql+pymysql://root:admin@localhost:3306/market_data"
-)
+from db import get_engine, database_url  # noqa: E402
 
 # Indian listed equity: the long-term boundary is 12 months.
 LTCG_MONTHS = 12
@@ -44,8 +42,7 @@ ZERO = Decimal("0")
 PAISE = Decimal("0.01")
 
 
-def get_engine():
-    return create_engine(DB_URL)
+
 
 
 SCHEMA = """

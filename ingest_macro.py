@@ -2,8 +2,9 @@ import pandas as pd
 import requests
 from sqlalchemy import create_engine, text
 
-def get_engine():
-    return create_engine("mysql+pymysql://root:admin@localhost:3306/market_data")
+from db import get_engine  # connection resolved in one place
+
+
 
 def ingest_macro_data():
     engine = get_engine()
