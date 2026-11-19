@@ -50,13 +50,16 @@ else the pipeline regenerates.
 With the old MariaDB running, once:
 
 ```bash
-py -3.13 export_irreplaceable.py --out migration.json
+py -3.13 export_irreplaceable.py
 ```
+
+It writes `export/irreplaceable_<timestamp>.json` and prints the path. `--out`
+takes a directory, not a filename.
 
 Then against the new database:
 
 ```bash
-MARKET_DB_URL="mysql+pymysql://..." py -3.13 import_irreplaceable.py migration.json
+MARKET_DB_URL="mysql+pymysql://..." py -3.13 import_irreplaceable.py export/irreplaceable_<timestamp>.json
 ```
 
 Add `--dry-run` first to see what it would insert without writing anything.
@@ -189,9 +192,10 @@ Once the first cloud pipeline run succeeds and the UI reads from it:
    cloud run turns out to need them. Replace with `Unregister-ScheduledTask
    -TaskName "..." -Confirm:$false` once you are sure.
 2. Stop the MariaDB container.
-3. Keep `migration.json` until you have confirmed your trades and prediction
+3. Keep the export file until you have confirmed your trades and prediction
    history are present in the new database. It is the only copy of data that
-   cannot be rebuilt.
+   cannot be rebuilt — and it is gitignored, so it will not travel with the
+   repository. Put a copy somewhere that is backed up.
 
 ---
 

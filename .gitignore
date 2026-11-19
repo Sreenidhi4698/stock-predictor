@@ -22,6 +22,6 @@ update_market.bat.bak
 tests/*.db
 
 # The one-off migration export. It holds your trades and prediction history —
-# keep it, back it up, but do not commit it.
-migration.json
-*.migration.json
+# keep it, back it up, but never commit it.
+export/
+irreplaceable_*.json
