@@ -119,9 +119,10 @@ def get_engine(**kwargs):
     opts = {"pool_pre_ping": True, "pool_recycle": 280, **kwargs}
 
     remote = _host_of(url) not in _LOCAL_HOSTS
-    if url.startswith("mysql") and remote and "ssl" not in url.lower():
+    if url.startswith("mysql") and remote:
+        url, ca = _tls_params(url)
         connect_args = dict(opts.get("connect_args") or {})
-        connect_args.setdefault("ssl", {"ca": _ca_bundle()})
+        connect_args.setdefault("ssl", {"ca": ca})
         opts["connect_args"] = connect_args
 
     # SQLite takes neither pooling option.
@@ -130,6 +131,36 @@ def get_engine(**kwargs):
 
     return create_engine(url, **opts)
 
+
+def _tls_params(url):
+    """Strip any ssl_* query parameters and return (clean_url, ca_path).
+
+    TiDB Cloud's console hands out a URL ending in
+    `?ssl_ca=<CA_PATH>&ssl_verify_cert=true&ssl_verify_identity=true`. Passed
+    through as query parameters, that connects over TLS but does NOT verify the
+    server certificate -- measured against the live instance, a CA bundle that
+    never signed TiDB's certificate was accepted without complaint. The same
+    bundle supplied through connect_args is correctly refused.
+
+    So the parameters are moved rather than trusted: an ssl_ca that points at a
+    real file is kept and used on the path that verifies, and anything else
+    (including the literal <CA_PATH> placeholder) falls back to certifi.
+    """
+    if "?" not in url:
+        return url, _ca_bundle()
+
+    from urllib.parse import parse_qsl, urlencode
+
+    base, _, query = url.partition("?")
+    pairs = parse_qsl(query, keep_blank_values=True)
+    kept = [(k, v) for k, v in pairs if not k.lower().startswith("ssl")]
+    ca = next((v for k, v in pairs if k.lower() == "ssl_ca"), None)
+
+    if not ca or not os.path.isfile(ca):
+        ca = _ca_bundle()
+
+    clean = base + ("?" + urlencode(kept) if kept else "")
+    return clean, ca
 
 def _ca_bundle():
     """Path to a CA bundle that exists on every host this runs on."""

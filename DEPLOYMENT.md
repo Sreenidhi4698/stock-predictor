@@ -72,11 +72,19 @@ runs rather than assuming it fits.
 mysql+pymysql://USER:PASSWORD@HOST:4000/market_data
 ```
 
-TLS is mandatory on TiDB Cloud and is handled for you: `db.py` attaches a CA
-bundle from `certifi` whenever the host is not local, because the OS bundle
-path differs between the Actions runner and Vercel. You do not need `ssl_ca`
-in the URL — but if you put one there, it is respected and nothing is
-overridden.
+**Paste the URL without the `?ssl_...` query string.** The console appends
+`?ssl_ca=<CA_PATH>&ssl_verify_cert=true&ssl_verify_identity=true`. Keeping it is
+not merely redundant — measured against the live instance, that form connects
+over TLS but does **not** verify the server certificate: a CA bundle that never
+signed TiDB's certificate was accepted without complaint. The same bundle passed
+through `connect_args` is correctly refused.
+
+`db.py` now defends against this. It strips any `ssl_*` parameters out of the URL
+and supplies the CA itself — `certifi`'s bundle, because the OS path differs
+between the Actions runner and Vercel — on the code path that genuinely verifies.
+An `ssl_ca` pointing at a file that really exists is still honoured; the literal
+`<CA_PATH>` placeholder falls back to certifi. Either way a forged certificate is
+refused.
 
 If the password contains `@`, `:`, `/` or `#`, percent-encode it, or the URL
 will parse with the wrong host.
