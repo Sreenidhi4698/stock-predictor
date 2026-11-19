@@ -37,6 +37,7 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 
+import numpy as np
 import pandas as pd
 import requests
 from sqlalchemy import create_engine, text
@@ -180,13 +181,35 @@ ON DUPLICATE KEY UPDATE
 """)
 
 
+def _clean(value):
+    """One cell, ready for the driver.
+
+    NaN has to become None for every numeric column, not just volume.
+    `df.where(pd.notnull(df), None)` looks like it does this but does not: on a
+    float column pandas converts the None straight back to NaN, so the NaN
+    survives into the record dicts and pymysql rejects it with
+    "nan can not be used with MySQL". That is what broke the 14 Sep 2026 run —
+    it had worked for weeks until a day arrived where a row's turnover or
+    delivery percentage came through as "-" and parsed to NaN.
+    """
+    if value is None:
+        return None
+    if isinstance(value, float) and not np.isfinite(value):
+        return None            # NaN and +/-inf
+    if value is pd.NaT:
+        return None
+    return value
+
+
 def store(engine, df):
     if df is None or df.empty:
         return 0
-    rows = df.to_dict(orient="records")
-    for r in rows:
-        v = r.get("volume")
-        r["volume"] = int(v) if v is not None and pd.notnull(v) else None
+    rows = []
+    for r in df.to_dict(orient="records"):
+        row = {k: _clean(v) for k, v in r.items()}
+        v = row.get("volume")
+        row["volume"] = int(v) if v is not None else None
+        rows.append(row)
     with engine.begin() as conn:
         conn.execute(UPSERT, rows)
     return len(rows)
