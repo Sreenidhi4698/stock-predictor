@@ -148,6 +148,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Replay an irreplaceable-data export")
     ap.add_argument("file")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--create-schema", action="store_true",
+        help="Create the three target tables first. Needed when restoring "
+             "into a fresh database, before the pipeline has ever run "
+             "against it.")
     args = ap.parse_args()
 
     doc = load(args.file)
@@ -157,6 +162,17 @@ if __name__ == "__main__":
         print(f"  prediction_log {s.get('oldest_call')} .. {s.get('newest_call')}, "
               f"{s.get('resolved')} already scored")
     print(f"\nRestoring into {safe_url()}\n")
+
+    if args.create_schema and not args.dry_run:
+        # A fresh database has no tables and this script only inserts. The
+        # three owning modules already hold their own DDL, so ask them
+        # rather than keeping a second copy here that can drift.
+        import portfolio
+        import prediction_log
+        import thesis
+        for mod in (prediction_log, portfolio, thesis):
+            mod.ensure_schema(get_engine())
+        print("  Created the target tables.")
 
     n = restore(get_engine(), doc, args.dry_run)
     if not args.dry_run:

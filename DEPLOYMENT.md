@@ -59,10 +59,12 @@ takes a directory, not a filename.
 Then against the new database:
 
 ```bash
-MARKET_DB_URL="mysql+pymysql://..." py -3.13 import_irreplaceable.py export/irreplaceable_<timestamp>.json
+MARKET_DB_URL="mysql+pymysql://..." py -3.13 import_irreplaceable.py export/irreplaceable_<timestamp>.json --create-schema
 ```
 
-Add `--dry-run` first to see what it would insert without writing anything.
+`--create-schema` creates the three tables first, which a fresh database
+needs — the importer only inserts. Add `--dry-run` to see what it would do
+without writing anything (that skips schema creation too).
 
 The importer is idempotent — running it twice inserts nothing the second time —
 so a half-finished run is safe to repeat.
