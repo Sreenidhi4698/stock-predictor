@@ -29,12 +29,11 @@ LONGEST_TARGET_BARS = 30
 
 
 def unwritten_rows(engine, ticker):
-    """Bars that ingest has stored but features has never processed.
+    """Bars ingest has stored that features has never processed.
 
     ingest_prices writes only date/ticker/OHLCV, so nifty_close stays NULL
-    until engineer_features fills it. That makes it an exact marker for the
-    backlog, which matters after an outage: coming back from ten weeks off
-    there are ~50 new bars, not one.
+    until engineer_features fills it. That makes it an exact marker, unlike
+    the indicator columns, which are legitimately NULL during their warm-up.
     """
     with engine.connect() as conn:
         return conn.execute(text(
@@ -42,23 +41,42 @@ def unwritten_rows(engine, ticker):
             "WHERE ticker = :t AND nifty_close IS NULL"), {"t": ticker}).scalar()
 
 
+def rows_since_oldest_gap(engine, ticker):
+    """Rows from the oldest unprocessed bar to the end of history.
+
+    Counting new bars alone is not enough: a gap can sit in the middle of
+    history, left by a failed run. Measuring from the oldest unprocessed row
+    guarantees the write window reaches it wherever it is.
+    """
+    with engine.connect() as conn:
+        return conn.execute(text(
+            "SELECT COUNT(*) FROM daily_stock_data "
+            " WHERE ticker = :t "
+            "   AND date >= COALESCE((SELECT MIN(date) FROM ("
+            "         SELECT date FROM daily_stock_data "
+            "          WHERE ticker = :t AND nifty_close IS NULL) g), :far)"),
+            {"t": ticker, "far": "9999-12-31"}).scalar()
+
+
 def effective_tail(engine, ticker, tail=FEATURE_TAIL_ROWS):
-    """How many trailing rows to rewrite, given the backlog."""
-    return max(tail, unwritten_rows(engine, ticker) + LONGEST_TARGET_BARS)
+    """Trailing rows to rewrite: enough to cover every unprocessed bar, plus
+    the forward-target lag behind it."""
+    return max(tail, rows_since_oldest_gap(engine, ticker) + LONGEST_TARGET_BARS)
 
 
 def needs_full_pass(engine, ticker, tail=FEATURE_TAIL_ROWS):
-    """True when this ticker has never had features computed.
+    """True only when features has never run for this ticker.
 
-    After a full pass only the indicator warm-up rows are left NULL -- about 49
-    for sma_50 -- so a count well above the tail means the columns were never
-    populated and a tail-only write would leave most of the history empty.
+    Every other case is handled by widening the tail, which is cheaper. A
+    partially processed ticker does not need its whole history rewritten; it
+    needs the window to reach back to its oldest gap, which effective_tail
+    does by construction.
     """
     with engine.connect() as conn:
-        missing = conn.execute(text(
-            "SELECT COUNT(*) FROM daily_stock_data "
-            "WHERE ticker = :t AND sma_50 IS NULL"), {"t": ticker}).scalar()
-    return missing > tail
+        total, unwritten = conn.execute(text(
+            "SELECT COUNT(*), SUM(nifty_close IS NULL) "
+            "  FROM daily_stock_data WHERE ticker = :t"), {"t": ticker}).fetchone()
+    return bool(total) and (unwritten or 0) >= total
 
 
 def engineer_features(ticker, engine, full=None, tail=FEATURE_TAIL_ROWS):
