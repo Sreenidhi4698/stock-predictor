@@ -1,0 +1,26 @@
+# Nightly pipeline dependencies. Installed by .github/workflows/nightly.yml,
+# never by the API host — see the note in requirements.txt.
+
+-r requirements.txt
+
+# Modelling. The XGBoost path is retained as a challenger to the momentum
+# signal rather than as the production ranker, but train.py still runs nightly.
+xgboost>=3.3,<4
+scikit-learn>=1.9,<2
+shap>=0.52,<1
+
+# Technical indicators used by features.py.
+pandas-ta>=0.4.71b0
+
+# News sentiment. torch is the heavy one (~2GB installed) and is only needed
+# because FinBERT runs through transformers. The workflow caches the model
+# weights so they are not re-downloaded on every run, and installs the CPU-only
+# torch wheel, which skips the CUDA payload.
+transformers>=5.12,<6
+torch>=2.12,<3
+gnews>=0.8,<1
+
+# Hyperparameter search. Used by optimize.py, which is currently disabled: it
+# minimised MAE, which drives the model toward predicting a constant. Kept so
+# the script still imports.
+optuna>=4.9,<5

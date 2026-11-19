@@ -1,13 +1,11 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import create_engine, text
 import os
-import subprocess
 import pandas as pd
 import numpy as np
 import requests
 import io
-import xgboost as xgb
 import prediction_log as plog
 import portfolio as pf
 import exits as ex
@@ -52,6 +50,35 @@ def _records(df: pd.DataFrame):
 
 
 
+
+# --- WRITE PROTECTION ---
+# Reads are open; anything that changes data is not. Once this API lives on a
+# permanent public URL rather than a tunnel that rotates and goes dark, the URL
+# stops being a secret, and /api/portfolio/transaction writes to the one table
+# in the system that cannot be rebuilt from public sources.
+#
+# CORS does not help here: it is a browser policy, so it stops a page on
+# another site calling this API and stops nothing else.
+#
+# If WRITE_KEY is unset, writes are refused outright rather than left open.
+# Failing closed is the only safe default for a credential that might simply
+# not have been configured yet.
+WRITE_KEY = os.environ.get("WRITE_KEY", "")
+
+
+def require_write_key(x_write_key: str = Header(default="")):
+    if not WRITE_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Writes are disabled: WRITE_KEY is not configured on the server.")
+    # compare_digest rather than ==, so a wrong key cannot be discovered one
+    # character at a time from response timing.
+    import hmac
+    if not hmac.compare_digest(x_write_key, WRITE_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-Write-Key.")
+    return True
+
+
 # --- DYNAMIC MASTER DIRECTORY FETCHER ---
 def fetch_live_market_universe():
     print("🌐 Connecting to NSE Archives to fetch live market universe...")
@@ -76,12 +103,26 @@ def fetch_live_market_universe():
         
     return {"Fallback Sector": ["RELIANCE.NS", "TCS.NS"]}
 
-DYNAMIC_MARKET_MAP = fetch_live_market_universe()
+_MARKET_MAP_CACHE = None
+
+
+def market_map():
+    """The NSE directory, fetched on first use and then held.
+
+    This used to run at import. On a long-lived server that meant one slow
+    start; on a serverless host it is a network call on every cold start, and
+    if NSE was unreachable at that moment the process served a two-stock
+    fallback for the rest of its life with no way to recover.
+    """
+    global _MARKET_MAP_CACHE
+    if _MARKET_MAP_CACHE is None:
+        _MARKET_MAP_CACHE = fetch_live_market_universe()
+    return _MARKET_MAP_CACHE
 
 # --- API ENDPOINTS ---
 @app.get("/api/market-structure")
 async def get_market_structure():
-    combined_map = {k: list(v) for k, v in DYNAMIC_MARKET_MAP.items()}
+    combined_map = {k: list(v) for k, v in market_map().items()}
     engine = get_engine()
     try:
         query = "SELECT ticker, sector FROM ticker_registry WHERE is_active = 1"
@@ -94,7 +135,7 @@ async def get_market_structure():
         for sector in combined_map: combined_map[sector] = sorted(combined_map[sector])
         return {"sectors": combined_map}
     except Exception:
-        return {"sectors": DYNAMIC_MARKET_MAP}
+        return {"sectors": market_map()}
 
 @app.get("/api/dashboard/home")
 async def get_home_recommendations():
@@ -115,23 +156,40 @@ async def get_home_recommendations():
 
 @app.post("/api/asset/jit-trigger/{ticker}")
 async def trigger_jit_pipeline(ticker: str):
+    """Report whether an asset is ready. It no longer builds one on demand.
+
+    This used to shell out to `py -3.13 ingest.py --ticker ...` and run the
+    whole pipeline inside the request: Windows-only, several minutes long, and
+    holding the event loop the entire time. None of that survives a move to a
+    serverless host.
+
+    The universe is now whatever the nightly job ranked, which is the full
+    NIFTY 500. Anything outside it returns a plain answer instead of silently
+    doing nothing.
+    """
     ticker = ticker.upper()
     engine = get_engine()
     with engine.connect() as conn:
-        exists = conn.execute(text("SELECT 1 FROM ticker_registry WHERE ticker = :t"), {"t": ticker}).fetchone()
-        pred_exists = conn.execute(text("SELECT 1 FROM latest_predictions WHERE ticker = :t AND shap_values IS NOT NULL"), {"t": ticker}).fetchone()
-        
-    if exists and pred_exists:
-        return {"status": "ready", "message": "Asset already cached."}
-        
-    try:
-        print(f"⚡ Dynamic Pipeline Activated for {ticker}")
-        subprocess.run(["py", "-3.13", "ingest.py", "--ticker", ticker], check=True)
-        subprocess.run(["py", "-3.13", "features.py", "--ticker", ticker], check=True)
-        subprocess.run(["py", "-3.13", "train.py", "--ticker", ticker], check=True) 
-        return {"status": "success", "message": f"Asset {ticker} successfully processed."}
-    except subprocess.CalledProcessError as e:
-        raise HTTPException(status_code=500, detail=f"JIT Pipeline Failed: {str(e)}")
+        has_prices = conn.execute(text(
+            "SELECT 1 FROM daily_stock_data WHERE ticker = :t LIMIT 1"),
+            {"t": ticker}).fetchone()
+        has_rank = conn.execute(text(
+            "SELECT 1 FROM stock_rankings WHERE ticker = :t LIMIT 1"),
+            {"t": ticker}).fetchone()
+
+    if has_prices:
+        return {"status": "ready",
+                "ranked": bool(has_rank),
+                "message": "Asset is in the universe."}
+
+    return {
+        "status": "unavailable",
+        "ranked": False,
+        "message": (f"{ticker} is not in the tracked universe. The nightly job "
+                    f"covers the NIFTY 500; add it to ticker_registry and it "
+                    f"will be picked up on the next run."),
+    }
+
 
 @app.get("/api/asset/data/{ticker}")
 async def get_asset_data(ticker: str):
@@ -164,87 +222,12 @@ async def get_asset_data(ticker: str):
         print(f"Asset data error for {ticker}: {e}")
         raise HTTPException(status_code=500, detail=f"Data fetch failed for {ticker}.")
 
-@app.get("/api/asset/backtest/{ticker}")
-async def get_backtest_data(ticker: str):
-    """Runs a historical simulation comparing the AI strategy vs Buy and Hold."""
-    ticker = ticker.upper()
-    engine = get_engine()
-    try:
-        query = f"SELECT * FROM daily_stock_data WHERE ticker='{ticker}' ORDER BY date ASC"
-        df = pd.read_sql(query, engine)
-        
-        if df.empty:
-            raise HTTPException(status_code=404, detail="No historical data found.")
-            
-        df['sma_50_dist'] = (df['close'] - df['sma_50']) / df['sma_50']
-        df['sma_200_dist'] = (df['close'] - df['sma_200']) / df['sma_200']
-        df['bb_position'] = (df['close'] - df['bb_lower']) / (df['bb_upper'] - df['bb_lower'])
-        df['macd_norm'] = df['macd_hist'] / df['close']
-        df['atr_norm'] = df['atr'] / df['close']
-        df['nifty_trend'] = df['nifty_close'].pct_change(7)
-        df['usd_trend'] = df['usd_inr'].pct_change(7)
-        df['obv_trend'] = df['obv'].pct_change(7)
-        
-        df = df.replace([np.inf, -np.inf], 0).fillna(0)
-        
-        features = [
-            'sma_50_dist', 'sma_200_dist', 'rsi_14', 'macd_norm', 
-            'bb_position', 'atr_norm', 'obv_trend', 'relative_strength',
-            'daily_sentiment_score', 'nifty_trend', 'usd_trend'
-        ]
-        
-        for col in features:
-            df[col] = pd.to_numeric(df[col], errors='coerce')
-        df = df.dropna(subset=features).copy()
-        
-        if df.empty:
-            return {
-                "initial_capital": 100000,
-                "final_ai": 100000,
-                "final_bh": 100000,
-                "alpha": 0,
-                "chart_data": []
-            }
-        
-        model_7d = xgb.XGBRegressor()
-        model_7d.load_model("saved_models/universal_7d_model.json")
-        
-        df['predicted_7d'] = model_7d.predict(df[features].astype(float))
-        df['daily_return'] = df['close'].pct_change().fillna(0)
-        
-        # --- FIX: THE HIGH-CONVICTION THRESHOLD ---
-        # Require a minimum 0.5% (0.005) expected return in 7 days to enter the market.
-        # This strips out the "permabull" noise and forces the AI into cash during weak setups.
-        df['signal'] = df['predicted_7d'].shift(1) > 0.005
-        df['signal'] = df['signal'].fillna(False)  # Default to cash (False) on day 1
-        
-        initial_capital = 100000
-        ai_capital = initial_capital
-        bh_capital = initial_capital
-        
-        chart_data = []
-        for _, row in df.iterrows():
-            bh_capital = bh_capital * (1 + row['daily_return'])
-            if row['signal']:
-                ai_capital = ai_capital * (1 + row['daily_return'])
-                
-            chart_data.append({
-                "date": row['date'].strftime('%Y-%m-%d') if isinstance(row['date'], pd.Timestamp) else str(row['date']),
-                "ai_portfolio": round(ai_capital, 2),
-                "bh_portfolio": round(bh_capital, 2),
-                "close": row['close']
-            })
-            
-        return {
-            "initial_capital": initial_capital,
-            "final_ai": round(ai_capital, 2),
-            "final_bh": round(bh_capital, 2),
-            "alpha": round(ai_capital - bh_capital, 2),
-            "chart_data": chart_data
-        }
-    except Exception as e:
-        print(f"Backtest error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to run backtest simulation.")
+# The in-sample backtest endpoint was removed here. It ran the saved model over
+# the same history it was fitted to and drew an equity curve that could not
+# lose, which is worse than no backtest. research.py and research_pit.py do the
+# honest version under purged walk-forward CV. Removing it also drops xgboost
+# from the API's dependencies entirely.
+
 
 @app.get("/api/portfolio/generate")
 async def generate_portfolio(amount: float = 100000.0):
@@ -435,7 +418,8 @@ async def get_portfolio_tax(fy: int = None):
 @app.post("/api/portfolio/transaction")
 async def add_portfolio_transaction(
     ticker: str, txn_type: str, quantity: float, price: float,
-    txn_date: str = None, fees: float = 0, notes: str = None
+    txn_date: str = None, fees: float = 0, notes: str = None,
+    _: bool = Depends(require_write_key),
 ):
     """Record a buy or sell. Rejects sells that exceed holdings."""
     from datetime import date as _date

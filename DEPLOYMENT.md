@@ -1,119 +1,222 @@
 # Deployment
 
-The UI runs on Vercel. The API, database and nightly pipeline run on your own
-Windows machine. That split works, but three things have to line up or the app
-loads and every panel fails.
+Nothing runs on your PC. Three free services carry the whole system:
 
-## The three things that break it
+| Part | Runs on | Free tier |
+|---|---|---|
+| Database | TiDB Cloud Serverless | 25 GiB storage, 250M request units/month |
+| Nightly pipeline | GitHub Actions | 2,000 minutes/month on a private repo |
+| API | Vercel Functions | same project type as the UI |
+| UI | Vercel | already deployed |
 
-**1. HTTPS is not optional.** Vercel serves the page over `https`. A browser
-refuses to let an `https` page call an `http` endpoint — mixed content. It fails
-silently in the console, not with a useful error. So the backend must be reached
-over `https`, which means a tunnel.
+The pipeline is the only heavy part, and at ~20 minutes a weekday run it comes
+to roughly 440 minutes a month.
 
-**2. CORS must name the Vercel origin.** The API defaults to `*`, which works
-but is open to anyone who finds the tunnel URL. Set `ALLOWED_ORIGINS`.
-
-**3. Your machine must be awake.** Vercel is always up; your API is not. When
-the PC sleeps, the site loads and every panel shows its error state. That is
-expected, not a bug.
+> **Private repository.** `.env` is gitignored, but the backend repo should be
+> private regardless. The workflow reads the database URL from a GitHub secret,
+> never from a file in the tree.
 
 ---
 
-## Backend (your machine)
+## 1. Database — TiDB Cloud
 
-### Start the API
+TiDB speaks the MySQL wire protocol, so SQLAlchemy, PyMySQL and every query in
+this project work unchanged. It is the only free managed MySQL with a storage
+allowance large enough for five years of daily bars across ~500 tickers.
 
-```powershell
-cd "D:\Workspace\Stock Predictor"
-$env:ALLOWED_ORIGINS = "https://your-app.vercel.app,http://localhost:3000"
-py -3.13 -m uvicorn main:app --host 0.0.0.0 --port 8000
+1. Create a **Serverless** cluster at <https://tidbcloud.com>.
+2. Create a database named `market_data`.
+3. Take the connection details and build the URL:
+
+```
+mysql+pymysql://USER:PASSWORD@HOST:4000/market_data
 ```
 
-`--host 0.0.0.0` matters: bound to `127.0.0.1` the tunnel cannot reach it.
+TLS is mandatory on TiDB Cloud and is handled for you: `db.py` attaches a CA
+bundle from `certifi` whenever the host is not local, because the OS bundle
+path differs between the Actions runner and Vercel. You do not need `ssl_ca`
+in the URL — but if you put one there, it is respected and nothing is
+overridden.
 
-### Expose it over HTTPS
+If the password contains `@`, `:`, `/` or `#`, percent-encode it, or the URL
+will parse with the wrong host.
 
-Free options, any one of them:
+### Moving your existing data
 
-```powershell
-ngrok http 8000                          # simplest; free tier rotates the URL
-cloudflared tunnel --url http://localhost:8000   # free, more stable
-tailscale funnel 8000                    # if you already use tailscale
-```
+Only three tables cannot be rebuilt from public sources — your prediction
+track record, your trades, and the thesis snapshots behind them. Everything
+else the pipeline regenerates.
 
-Copy the `https://...` URL it prints.
-
-> The free ngrok tier serves an HTML interstitial to browsers instead of your
-> JSON. The frontend already sends `ngrok-skip-browser-warning: true` on every
-> request to bypass it.
-
-### Confirm it is reachable
+With the old MariaDB running, once:
 
 ```bash
-curl https://your-tunnel-url/api/health
+py -3.13 export_irreplaceable.py --out migration.json
 ```
 
-Expect `"status": "ok"`, `"database": true`, and a recent `latest_bar`. If
-`database` is false, MariaDB is not running.
+Then against the new database:
+
+```bash
+MARKET_DB_URL="mysql+pymysql://..." py -3.13 import_irreplaceable.py migration.json
+```
+
+Add `--dry-run` first to see what it would insert without writing anything.
+
+The importer is idempotent — running it twice inserts nothing the second time —
+so a half-finished run is safe to repeat.
 
 ---
 
-## Frontend (Vercel)
+## 2. Pipeline — GitHub Actions
 
-In **Project Settings → Environment Variables**:
+`.github/workflows/nightly.yml` is already in the repository.
+
+In **Settings → Secrets and variables → Actions**, add:
+
+| Secret | Value |
+|---|---|
+| `MARKET_DB_URL` | the TiDB URL above |
+
+The schedule is `0 3 * * 1-5` — 03:00 UTC, which is 08:30 IST, weekdays only.
+
+> **Do not "improve" that time without re-testing it.** At roughly 02:00 IST
+> Yahoo returns the previous NSE session with real volume but a `NULL` close,
+> during a settlement pass near the US session boundary. 08:30 IST sits past
+> it. This was measured, not guessed.
+
+Scheduled runs on GitHub are best-effort and can be delayed when the platform
+is busy. That does not matter here: the signal is 12-month momentum over a 7–30
+day horizon, so a bar arriving an hour late changes nothing.
+
+**First run.** Trigger it by hand from the Actions tab (`Run workflow`). The
+cold start backfills five years of prices and the full bhavcopy history, which
+takes far longer than a nightly run — the timeout is set to 180 minutes for
+this reason. Later runs settle at ~20 minutes.
+
+Each run writes a stage-by-stage timing table to the run summary and uploads
+`logs/` as an artifact kept for 14 days.
+
+---
+
+## 3. API — Vercel
+
+The backend repository deploys as its own Vercel project, separate from the UI.
+
+- `api/index.py` re-exports the FastAPI app; Vercel's Python runtime serves an
+  ASGI app exported as `app`.
+- `vercel.json` routes every path to that function.
+- `requirements.txt` is deliberately small — FastAPI, SQLAlchemy, PyMySQL,
+  pandas, numpy, requests, certifi. A Vercel function has a 250 MB unzipped
+  limit and torch alone is about 2 GB, so the modelling and NLP stack lives in
+  `requirements-pipeline.txt` and is installed only by the nightly job.
+
+  This split is load-bearing. `main.py` is verified to import with torch,
+  transformers, xgboost, scikit-learn, shap, gnews, pandas-ta and optuna all
+  blocked. If an API module ever imports one of them, the deploy fails on size
+  rather than silently bloating.
+
+Environment variables, in **Project Settings → Environment Variables**:
 
 | Name | Value |
 |---|---|
-| `NEXT_PUBLIC_API_BASE` | `https://your-tunnel-url/api` |
+| `MARKET_DB_URL` | the TiDB URL |
+| `WRITE_KEY` | a long random string you invent |
+| `ALLOWED_ORIGINS` | `https://your-ui.vercel.app` |
 
-Include the `/api` suffix. It must be `https`.
+> **Not yet verified end to end.** The entry point imports cleanly and exposes
+> all 26 routes locally, but Vercel's path rewriting was not exercised here —
+> that needs a real deploy. If routes come back 404, check whether the function
+> receives the original path or the rewritten one and adjust `vercel.json`'s
+> `destination` accordingly.
 
-`NEXT_PUBLIC_*` variables are baked in at build time, so **redeploy after
-changing it** — editing the variable alone does nothing.
+### Cold starts
 
-The Vercel project builds from `quant-frontend/`, which is its own git
-repository. The backend repository is separate and is not deployed anywhere.
+A serverless function sleeps when idle, and importing pandas takes a second or
+two. The first request after a quiet period is slow; the rest are not. `db.py`
+sets `pool_pre_ping` and `pool_recycle` so a connection that died while the
+function slept is discarded rather than raising on first use.
 
 ---
 
-## When the tunnel URL changes
+## 4. UI — Vercel
 
-The free ngrok tier issues a new URL each restart. Every time it does:
+| Name | Value |
+|---|---|
+| `NEXT_PUBLIC_API_BASE` | `https://your-api.vercel.app/api` |
 
-1. Update `NEXT_PUBLIC_API_BASE` in Vercel
-2. Redeploy
-3. Update `ALLOWED_ORIGINS` only if the *Vercel* domain changed
+Include the `/api` suffix, and use `https`. `NEXT_PUBLIC_*` values are baked in
+at build time, so **redeploy after changing it** — editing the variable alone
+does nothing.
 
-Cloudflare Tunnel with a named tunnel avoids this entirely and is also free.
+The UI builds from `quant-frontend/`, which is its own git repository.
+
+---
+
+## Writes and the write key
+
+Reading is open. Writing — recording a trade — requires the `WRITE_KEY` you set
+on the API, sent as an `X-Write-Key` header.
+
+If `WRITE_KEY` is unset, writes are refused with 503 rather than left open.
+Failing closed is the only safe default for a credential that might simply not
+have been configured yet.
+
+**The key is never stored in the deployment.** It cannot go in a
+`NEXT_PUBLIC_*` variable, because those are inlined into the JavaScript bundle
+and would be published to anyone who opens the site. Nor does a server-side
+proxy help: that would just be an unauthenticated write endpoint on a public
+URL — the same hole wearing a hat.
+
+Instead the trade form asks for it once and keeps it in that browser's
+`localStorage`. Enter it on each device you record trades from. "Forget the
+write key on this device" clears it.
+
+CORS is not a substitute. `ALLOWED_ORIGINS` stops a *browser* on another site
+from calling the API; it stops nothing else, because CORS is a browser policy,
+not a server one.
+
+---
+
+## Shutting down the old setup
+
+Once the first cloud pipeline run succeeds and the UI reads from it:
+
+1. Disable both Windows scheduled tasks (needs an elevated prompt):
+   ```powershell
+   Disable-ScheduledTask -TaskName "Nexus Quant Nightly Update"
+   Disable-ScheduledTask -TaskName "Nexus Quant Weekly Optimizer"
+   ```
+   `Disable-` rather than `Unregister-` so they can be switched back on if the
+   cloud run turns out to need them. Replace with `Unregister-ScheduledTask
+   -TaskName "..." -Confirm:$false` once you are sure.
+2. Stop the MariaDB container.
+3. Keep `migration.json` until you have confirmed your trades and prediction
+   history are present in the new database. It is the only copy of data that
+   cannot be rebuilt.
 
 ---
 
 ## Diagnosing a broken deployment
 
-Work down this list; it is ordered by how often each one is the cause.
+Ordered by how often each is the cause.
 
 | Symptom | Cause |
 |---|---|
-| Every panel shows its error state | API down, PC asleep, or tunnel stopped |
-| Console: "Mixed Content" | `NEXT_PUBLIC_API_BASE` is `http`, must be `https` |
-| Console: CORS policy | `ALLOWED_ORIGINS` does not list the Vercel domain |
-| JSON parse error, 200 status | ngrok interstitial — check the skip header is sent |
-| Health says `database: false` | MariaDB is not running |
-| Data is days stale | Nightly job failed: `py -3.13 run_pipeline.py --history` |
+| Every panel shows its error state | API deploy failed, or `MARKET_DB_URL` is wrong on the API project |
+| Health says `database: false` | Wrong credentials, or the TiDB cluster is paused |
+| Console: "Mixed Content" | `NEXT_PUBLIC_API_BASE` is `http`; it must be `https` |
+| Console: CORS policy | `ALLOWED_ORIGINS` does not list the UI domain |
+| Recording a trade gives 503 | `WRITE_KEY` is not set on the API project |
+| Recording a trade gives 401 | The key in this browser does not match the server's |
+| Data is days stale | Check the Actions tab — the nightly run failed or was skipped |
+| Deploy fails on function size | Something in the API import path pulled in a pipeline dependency |
 
-The frontend surfaces a specific message for network failures rather than
-"Failed to fetch", naming all three likely causes.
+`GET /api/health` reports database reachability and the latest bar, with the
+password masked.
 
 ---
 
-## Security note
+## What this does not solve
 
-This exposes an API with no authentication to the public internet for as long as
-the tunnel is up. It is read-mostly, but `POST /api/portfolio/transaction` and
-`POST /api/asset/jit-trigger` are writable by anyone with the URL. Setting
-`ALLOWED_ORIGINS` stops a *browser* on another site from calling it; it stops
-nothing else, because CORS is a browser policy, not a server one.
-
-Roadmap task 8.6 covers real authentication. Until then, prefer a tunnel you
-stop when you are not using it.
+The write key is a shared secret, not authentication. Anyone holding it can
+record trades. That is proportionate for a single-user app, but it is not a
+login, and the roadmap still carries real authentication as an open task.

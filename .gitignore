@@ -17,3 +17,11 @@ saved_models/*.json
 *.local
 .DS_Store
 update_market.bat.bak
+
+# Scratch database written by tests/test_api.py on each run.
+tests/*.db
+
+# The one-off migration export. It holds your trades and prediction history —
+# keep it, back it up, but do not commit it.
+migration.json
+*.migration.json

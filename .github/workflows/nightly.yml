@@ -1,0 +1,116 @@
+name: Nightly pipeline
+
+# 03:00 UTC is 08:30 IST, the time the Windows scheduled task used. That time
+# was chosen empirically and should not be "improved" without re-testing: at
+# ~02:00 IST Yahoo returns the previous NSE session with real volume but a NULL
+# close, during a settlement pass around the US session boundary. 08:30 IST
+# sits safely past it.
+#
+# GitHub's scheduled runs are best-effort and can be delayed under load, which
+# is fine here — the signal is 12-month momentum over a 7-30 day horizon, so a
+# bar arriving an hour late changes nothing.
+on:
+  schedule:
+    - cron: "0 3 * * 1-5"      # weekdays only; NSE is shut at the weekend
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only these stages (space separated), e.g. 'rank thesis'"
+        required: false
+        type: string
+      skip:
+        description: "Skip these stages (space separated), e.g. 'ingest train'"
+        required: false
+        type: string
+
+# Never let two runs touch the database at once. A long first run must not be
+# overlapped by the next day's schedule.
+concurrency:
+  group: nightly-pipeline
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    # The first run is a cold start: five years of prices for ~500 tickers plus
+    # the full bhavcopy backfill. Later runs are ~20 minutes.
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch: the default wheel pulls in CUDA and is several GB
+          # larger for no benefit on a CI runner with no GPU.
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-pipeline.txt
+
+      # FinBERT is ~400MB. Cached so it is downloaded once, not nightly.
+      - name: Cache FinBERT weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: finbert-${{ runner.os }}-v1
+
+      - name: Check the database is reachable
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+        run: |
+          python -c "
+          from sqlalchemy import text
+          from db import get_engine, safe_url
+          with get_engine().connect() as c:
+              print('connected to', safe_url())
+              print('server:', c.execute(text('SELECT VERSION()')).scalar())
+          "
+
+      - name: Run pipeline
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+          PYTHONUTF8: "1"
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.only }}" ]; then ARGS="--only ${{ inputs.only }}"; fi
+          if [ -n "${{ inputs.skip }}" ]; then ARGS="$ARGS --skip ${{ inputs.skip }}"; fi
+          python run_pipeline.py $ARGS
+
+      # Logs are the first thing wanted when a run fails, and the runner is
+      # discarded immediately afterwards.
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-logs-${{ github.run_number }}
+          path: logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Summary
+        if: always()
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+        run: |
+          python -c "
+          from sqlalchemy import text
+          from db import get_engine
+          with get_engine().connect() as c:
+              rid = c.execute(text('SELECT run_id FROM pipeline_runs ORDER BY started_at DESC LIMIT 1')).scalar()
+              rows = c.execute(text('SELECT stage, duration_s, status FROM pipeline_runs WHERE run_id=:r ORDER BY id'), {'r': rid}).fetchall()
+              print('| stage | seconds | status |')
+              print('|---|---:|---|')
+              for s, d, st in rows:
+                  print(f'| {s} | {d} | {st} |')
+              bar = c.execute(text('SELECT MAX(date) FROM daily_stock_data')).scalar()
+              res = c.execute(text('SELECT COUNT(*) FROM prediction_log WHERE resolved_on IS NOT NULL')).scalar()
+              tot = c.execute(text('SELECT COUNT(*) FROM prediction_log')).scalar()
+              print()
+              print(f'Latest bar: {bar}')
+              print(f'Predictions scored: {res} of {tot}')
+          " >> $GITHUB_STEP_SUMMARY

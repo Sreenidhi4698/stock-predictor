@@ -9,7 +9,6 @@ from sqlalchemy import create_engine, text
 from db import get_engine  # connection resolved in one place
 
 # Import HuggingFace Transformers for Deep NLP
-from transformers import pipeline
 import warnings
 warnings.filterwarnings('ignore') # Suppress verbose AI model warnings
 
@@ -37,8 +36,33 @@ def drop_unsettled_session(df, date_col="date"):
 
 
 # Initialize FinBERT AI Model Pipeline (Will download ~400MB on first run)
-print("🧠 Loading FinBERT Deep NLP Engine...")
-sentiment_analyzer = pipeline("sentiment-analysis", model="ProsusAI/finbert")
+_sentiment_analyzer = None
+
+
+def get_sentiment_analyzer():
+    """FinBERT, loaded on first use rather than at import.
+
+    This used to run at module scope, so merely importing ingest.py pulled in
+    transformers and torch and downloaded ~400MB of weights — even for a run
+    that fetches no news at all, and even for `--repair`, which only touches
+    prices. On CI that is a multi-GB install and a long download on every job.
+
+    Returns None if the model cannot be loaded, and callers fall back to
+    neutral sentiment. A missing sentiment score is a degraded nice-to-have;
+    it is not worth failing an ingest over, particularly for a feature that is
+    non-zero on 0.71% of rows and carries no measured predictive weight.
+    """
+    global _sentiment_analyzer
+    if _sentiment_analyzer is None:
+        try:
+            from transformers import pipeline
+            print("🧠 Loading FinBERT Deep NLP Engine...")
+            _sentiment_analyzer = pipeline("sentiment-analysis",
+                                           model="ProsusAI/finbert")
+        except Exception as e:
+            print(f"⚠️ FinBERT unavailable ({e}); storing neutral sentiment.")
+            _sentiment_analyzer = False
+    return _sentiment_analyzer or None
 
 def get_active_tickers(engine):
     query = "SELECT ticker FROM ticker_registry WHERE is_active = 1"
@@ -80,8 +104,11 @@ def compute_finbert_batch(texts):
     """
     if not texts:
         return []
+    analyzer = get_sentiment_analyzer()
+    if analyzer is None:
+        return [0.0] * len(texts)
     try:
-        results = sentiment_analyzer([t[:512] for t in texts], batch_size=16)
+        results = analyzer([t[:512] for t in texts], batch_size=16)
     except Exception:
         return [0.0] * len(texts)
     out = []
@@ -102,8 +129,11 @@ def compute_finbert_sentiment(title, description):
     # FinBERT has a 512 token limit, so we safely truncate
     text_content = text_content[:512] 
     
+    analyzer = get_sentiment_analyzer()
+    if analyzer is None:
+        return 0.0
     try:
-        result = sentiment_analyzer(text_content)[0]
+        result = analyzer(text_content)[0]
         label = result['label']
         score = result['score'] # Confidence score (0.0 to 1.0)
         

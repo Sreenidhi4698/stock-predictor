@@ -1,0 +1,27 @@
+# API dependencies — this is the file the serverless host installs.
+#
+# Kept deliberately small. A Vercel function has a 250MB unzipped limit and
+# torch alone is roughly 2GB, so the pipeline's modelling and NLP stack lives
+# in requirements-pipeline.txt and is installed only by the nightly job.
+#
+# This split is load-bearing: main.py is verified to import with torch,
+# transformers, xgboost, scikit-learn, shap, gnews, pandas-ta and optuna all
+# blocked. If an API module ever imports one of those, the deployment breaks
+# rather than quietly bloating.
+
+# pandas is pinned at >=3.0.5 for a specific reason: 3.0.4 was YANKED from PyPI
+# for segfaults, and it was installed here. Any boolean row mask crashed the
+# interpreter, including the per-ticker loop in train.py. Do not relax this.
+pandas>=3.0.5,<4
+numpy>=2.2,<3
+
+SQLAlchemy>=2.0.51,<3
+PyMySQL>=1.2,<2
+requests>=2.32,<3
+
+# CA bundle for the TLS connection to the managed database. The OS bundle path
+# differs between hosts; certifi's does not. See db.py.
+certifi>=2025.1.31
+
+fastapi>=0.138,<1
+uvicorn>=0.49,<1

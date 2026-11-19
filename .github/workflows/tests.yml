@@ -1,0 +1,41 @@
+name: Tests
+
+# These run on every push because they guard two things that fail expensively
+# and late otherwise: the write-key gate on the one endpoint that mutates
+# irreplaceable data, and the dependency split that keeps the API inside a
+# serverless function's size limit.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # Only the API requirements on purpose: installing the pipeline set here
+      # would defeat test_imports.py, which proves the API runs without them.
+      - name: Install API dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install httpx          # fastapi's TestClient needs it
+
+      - name: API imports without pipeline dependencies
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_imports.py
+
+      - name: API behaviour and the write-key gate
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_api.py

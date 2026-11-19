@@ -83,9 +83,70 @@ def database_url():
     return url
 
 
+def _host_of(url):
+    """Host portion of a SQLAlchemy URL, lowercased, without port."""
+    if "//" not in url:
+        return ""
+    _, _, rest = url.partition("//")
+    _, _, hostpart = rest.rpartition("@")
+    host = hostpart.split("/")[0].split("?")[0]
+    return host.rsplit(":", 1)[0].strip("[]").lower()
+
+
+_LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1"}
+
+
 def get_engine(**kwargs):
-    """SQLAlchemy engine for the market database."""
-    return create_engine(database_url(), **kwargs)
+    """SQLAlchemy engine for the market database.
+
+    Two defaults matter once the database is no longer on the same machine:
+
+    TLS. A managed MySQL (TiDB Cloud and the rest) refuses plaintext
+    connections, and PyMySQL does not verify a certificate unless it is given a
+    CA bundle. The obvious bundle path is not portable — Ubuntu runners keep it
+    at /etc/ssl/certs, Amazon Linux at /etc/pki/tls — so this uses certifi,
+    which ships its own and is the same on every host. Applied only when the
+    host is remote, so a local MariaDB without TLS still connects, and skipped
+    if the URL already configures ssl itself.
+
+    Connection reuse. A pooled connection outlives the request that made it,
+    and both a serverless invocation and an idle gateway will have dropped it
+    by the time it is handed out again. pool_pre_ping discards dead connections
+    instead of raising on first use; pool_recycle retires them before the
+    server does.
+    """
+    url = database_url()
+    opts = {"pool_pre_ping": True, "pool_recycle": 280, **kwargs}
+
+    remote = _host_of(url) not in _LOCAL_HOSTS
+    if url.startswith("mysql") and remote and "ssl" not in url.lower():
+        connect_args = dict(opts.get("connect_args") or {})
+        connect_args.setdefault("ssl", {"ca": _ca_bundle()})
+        opts["connect_args"] = connect_args
+
+    # SQLite takes neither pooling option.
+    if url.startswith("sqlite"):
+        opts.pop("pool_recycle", None)
+
+    return create_engine(url, **opts)
+
+
+def _ca_bundle():
+    """Path to a CA bundle that exists on every host this runs on."""
+    try:
+        import certifi
+        return certifi.where()
+    except ImportError:
+        # Fall back to the platform store rather than failing outright.
+        for path in ("/etc/ssl/certs/ca-certificates.crt",
+                     "/etc/pki/tls/certs/ca-bundle.crt"):
+            if os.path.exists(path):
+                return path
+        raise RuntimeError(
+            "A TLS connection needs a CA bundle. Install certifi "
+            "(pip install certifi) or set MARKET_DB_URL to a URL that "
+            "configures ssl_ca itself."
+        )
 
 
 def safe_url():
