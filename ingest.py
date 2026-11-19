@@ -182,10 +182,53 @@ def ingest_macro_data(engine):
         with engine.begin() as conn:
             conn.execute(upsert_query, macro_df.to_dict(orient='records'))
 
-def ingest_prices(ticker, engine):
-    print(f"📈 Syncing 5-year historical price index for {ticker}...")
+# How much history to re-request for a given gap since the last stored bar.
+# Yahoo only accepts these fixed range tokens, so the gap is mapped onto the
+# smallest one that certainly covers it, with room to spare.
+_RANGE_FOR_GAP = [(20, "1mo"), (80, "3mo"), (300, "1y"), (700, "2y")]
+
+# Days of already-stored history to re-fetch and rewrite anyway. Yahoo restates
+# recent bars -- a close can be corrected a day or two later, and the unsettled
+# session guard means a bar may be skipped on one run and valid on the next.
+PRICE_OVERLAP_DAYS = 7
+
+
+def last_stored_bar(engine, ticker):
+    """Most recent date held for this ticker, or None if it has no history."""
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT MAX(date) FROM daily_stock_data WHERE ticker = :t"),
+            {"t": ticker}).scalar()
+
+
+def _range_for(last_bar):
+    """Yahoo range token covering everything since last_bar."""
+    if last_bar is None:
+        return "5y"                      # first sight of this ticker: full history
+    gap = (datetime.now().date() - last_bar).days
+    for limit, token in _RANGE_FOR_GAP:
+        if gap <= limit:
+            return token
+    return "5y"
+
+
+def ingest_prices(ticker, engine, full=False):
+    """Fetch prices and store the rows that are actually new.
+
+    This used to request range='5y' and upsert all ~1,250 bars every night for
+    every ticker. The download was cheap, so on a local database the waste was
+    invisible; against a metered one it is roughly 1.25M row-writes a night for
+    nothing. Now the window is sized to the gap since the last stored bar, and
+    only that gap plus a short overlap is written.
+    """
+    last_bar = None if full else last_stored_bar(engine, ticker)
+    rng = "5y" if full else _range_for(last_bar)
+    if last_bar is None:
+        print(f"📈 Fetching full {rng} price history for {ticker}...")
+    else:
+        print(f"📈 Syncing {ticker} from {last_bar} (range={rng})...")
     url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}"
-    params = {'range': '5y', 'interval': '1d', 'includePrePost': 'false', 'events': 'div,splits'}
+    params = {'range': rng, 'interval': '1d', 'includePrePost': 'false', 'events': 'div,splits'}
     headers = {'User-Agent': 'Mozilla/5.0'}
     
     try:
@@ -208,6 +251,15 @@ def ingest_prices(ticker, engine):
         df = drop_unsettled_session(df)
         if df.empty:
             return
+
+        # Keep only what can actually have changed: anything after the last
+        # stored bar, less a few days of overlap so restatements still land.
+        if last_bar is not None:
+            cutoff = (last_bar - timedelta(days=PRICE_OVERLAP_DAYS)).strftime('%Y-%m-%d')
+            df = df[df['date'] > cutoff]
+            if df.empty:
+                print(f"   -> already current through {last_bar}.")
+                return
         
         upsert_query = text("""
             INSERT INTO daily_stock_data (date, ticker, open, high, low, close, volume)
@@ -414,6 +466,9 @@ if __name__ == "__main__":
     parser.add_argument('--ticker', type=str)
     parser.add_argument('--repair', action='store_true',
                         help="only re-fetch tickers missing the latest bar")
+    parser.add_argument('--full', action='store_true',
+                        help="Re-fetch five years rather than only the gap "
+                             "since the last stored bar.")
     args = parser.parse_args()
 
     if args.repair:

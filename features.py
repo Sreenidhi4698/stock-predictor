@@ -13,7 +13,55 @@ def get_active_tickers(engine):
     with engine.connect() as conn:
         return [row[0] for row in conn.execute(text(query)).fetchall()]
 
-def engineer_features(ticker, engine):
+# Rows at the end of the frame that get rewritten each run.
+#
+# Indicators only change for bars at the tail, but the forward targets lag
+# further: target_return_30d for a given bar stays NULL until 30 more bars
+# exist, so the last 30 rows are still being filled in. 60 covers that with
+# margin for a run that missed a few days.
+FEATURE_TAIL_ROWS = 60
+
+
+# The longest forward target, in bars. A row cannot have its target settled
+# until this many more bars exist, so at least this many rows beyond the new
+# ones must be rewritten.
+LONGEST_TARGET_BARS = 30
+
+
+def unwritten_rows(engine, ticker):
+    """Bars that ingest has stored but features has never processed.
+
+    ingest_prices writes only date/ticker/OHLCV, so nifty_close stays NULL
+    until engineer_features fills it. That makes it an exact marker for the
+    backlog, which matters after an outage: coming back from ten weeks off
+    there are ~50 new bars, not one.
+    """
+    with engine.connect() as conn:
+        return conn.execute(text(
+            "SELECT COUNT(*) FROM daily_stock_data "
+            "WHERE ticker = :t AND nifty_close IS NULL"), {"t": ticker}).scalar()
+
+
+def effective_tail(engine, ticker, tail=FEATURE_TAIL_ROWS):
+    """How many trailing rows to rewrite, given the backlog."""
+    return max(tail, unwritten_rows(engine, ticker) + LONGEST_TARGET_BARS)
+
+
+def needs_full_pass(engine, ticker, tail=FEATURE_TAIL_ROWS):
+    """True when this ticker has never had features computed.
+
+    After a full pass only the indicator warm-up rows are left NULL -- about 49
+    for sma_50 -- so a count well above the tail means the columns were never
+    populated and a tail-only write would leave most of the history empty.
+    """
+    with engine.connect() as conn:
+        missing = conn.execute(text(
+            "SELECT COUNT(*) FROM daily_stock_data "
+            "WHERE ticker = :t AND sma_50 IS NULL"), {"t": ticker}).scalar()
+    return missing > tail
+
+
+def engineer_features(ticker, engine, full=None, tail=FEATURE_TAIL_ROWS):
     print(f"📊 Engineering metrics for {ticker}...")
     
     df = pd.read_sql(f"SELECT date, ticker, open, high, low, close, volume FROM daily_stock_data WHERE ticker='{ticker}' ORDER BY date ASC", engine)
@@ -98,18 +146,35 @@ def engineer_features(ticker, engine):
             atr=VALUES(atr), obv=VALUES(obv), relative_strength=VALUES(relative_strength);
     """)
     
+    # Indicators are computed over the whole frame -- sma_200 needs 200 bars of
+    # context -- but only the tail is written back. Reading history is cheap;
+    # rewriting it every night is what cost 578k row-writes a run.
+    if full is None:
+        full = needs_full_pass(engine, ticker, tail)
+    out = df if full else df.tail(effective_tail(engine, ticker, tail))
+
     with engine.begin() as conn:
-        conn.execute(upsert_query, df.to_dict(orient='records'))
-    print(f"   -> Features updated.")
+        conn.execute(upsert_query, out.to_dict(orient='records'))
+    print(f"   -> Features updated ({len(out)} of {len(df)} rows written"
+          f"{', full pass' if full else ''}).")
 
 if __name__ == "__main__":
     engine = get_engine()
     parser = argparse.ArgumentParser()
     parser.add_argument('--ticker', type=str)
+    parser.add_argument('--full', action='store_true',
+                        help="Rewrite all history rather than just the tail. "
+                             "Only needed after changing an indicator's "
+                             "definition; a first run detects itself.")
+    parser.add_argument('--tail', type=int, default=FEATURE_TAIL_ROWS,
+                        help="Rows at the end to rewrite.")
     args = parser.parse_args()
+
+    # None means decide per ticker; True forces a full rewrite.
+    full = True if args.full else None
     
     if args.ticker:
-        engineer_features(args.ticker.upper().strip(), engine)
+        engineer_features(args.ticker.upper().strip(), engine, full=full, tail=args.tail)
     else:
         for ticker in get_active_tickers(engine):
-            engineer_features(ticker, engine)
+            engineer_features(ticker, engine, full=full, tail=args.tail)
