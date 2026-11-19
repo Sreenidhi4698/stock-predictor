@@ -4,7 +4,7 @@ Nothing runs on your PC. Three free services carry the whole system:
 
 | Part | Runs on | Free tier |
 |---|---|---|
-| Database | TiDB Cloud Serverless | 25 GiB storage, 250M request units/month |
+| Database | TiDB Cloud Starter | 5 GiB storage, 50M request units/month |
 | Nightly pipeline | GitHub Actions | 2,000 minutes/month on a private repo |
 | API | Vercel Functions | same project type as the UI |
 | UI | Vercel | already deployed |
@@ -18,15 +18,55 @@ to roughly 440 minutes a month.
 
 ---
 
-## 1. Database — TiDB Cloud
+## 1. Database — TiDB Cloud Starter
 
 TiDB speaks the MySQL wire protocol, so SQLAlchemy, PyMySQL and every query in
-this project work unchanged. It is the only free managed MySQL with a storage
-allowance large enough for five years of daily bars across ~500 tickers.
+this project work unchanged.
 
-1. Create a **Serverless** cluster at <https://tidbcloud.com>.
-2. Create a database named `market_data`.
-3. Take the connection details and build the URL:
+> **The tier was renamed.** What used to be "TiDB Serverless" is now **TiDB
+> Cloud Starter**, and what it creates is an *instance*, not a cluster. The
+> console says Starter.
+
+### Free quota, and the catch
+
+Each instance gets **5 GiB row storage, 5 GiB columnar, and 50 million Request
+Units per month**. (The 25 GiB / 250M figure quoted in some places is the
+*organization* total across five instances, not what one database gets.)
+
+Storage is not the problem — five years of bars for ~500 tickers plus the
+bhavcopy history lands well under 5 GiB. **Request Units are.** TiDB charges
+RUs for writes, and roughly: three storage replicas per row, two write requests
+per RU, 2 KiB of payload per RU. Call it ~2 RU per row upserted, as a floor.
+
+The nightly pipeline currently re-fetches `range: '5y'` and re-upserts every
+bar, then `features.py` upserts every indicator over all history again — about
+1.16M row-writes a night. At ~2 RU each that is ~2.3M RU per run, and over 22
+weekdays **roughly 50M RU, which is the entire monthly quota**.
+
+So before the first scheduled run settles in, make ingestion incremental:
+fetch the recent window and recompute only the tail. That is roadmap task 8.1,
+which was deprioritised on runtime grounds — it is only 6% of the clock — but
+on a metered database the calculus flips. It is not about the 20 minutes, it is
+about staying inside the free tier.
+
+Until that lands, watch the usage panel in the TiDB console after the first few
+runs rather than assuming it fits.
+
+### Creating it
+
+1. Sign up at <https://tidbcloud.com>. New accounts get a default Starter
+   instance called `Instance0` — you can use that instead of creating one.
+2. Otherwise click **Create Resource**; **Starter** is selected by default.
+   Name it, pick the provider and region, and click **Create**. It takes about
+   30 seconds.
+3. **Region: choose Singapore (`ap-southeast-1`)** — it is the closest offered
+   to India, and it is where the Vercel function should also run so the API is
+   not crossing an ocean for every query. The other options are Oregon,
+   N. Virginia, Tokyo, Frankfurt and São Paulo.
+4. Create a database named `market_data` (the SQL Editor in the console is the
+   quickest way: `CREATE DATABASE market_data;`).
+5. Click **Connect**, choose **SQLAlchemy** → **PyMySQL** in the *Connect With*
+   list, and **Generate Password** if you have not already. Build the URL:
 
 ```
 mysql+pymysql://USER:PASSWORD@HOST:4000/market_data
