@@ -122,17 +122,33 @@ def market_map():
 # --- API ENDPOINTS ---
 @app.get("/api/market-structure")
 async def get_market_structure():
-    combined_map = {k: list(v) for k, v in market_map().items()}
+    """Sectors and their tickers, from the registry.
+
+    This used to merge the registry with a live download of NSE's index CSV.
+    That download is redundant -- seed_registry.py builds ticker_registry from
+    the same file -- and it was the slowest call the dashboard made: 1.3s on a
+    cold function, because every cold start re-fetched it from NSE before
+    answering. It also meant the sector list could disagree with the tickers
+    the engine actually holds data for, and that an NSE outage degraded a page
+    that needs nothing from NSE.
+
+    The registry is now the only source. market_map() remains as a fallback
+    for a database that has not been seeded yet.
+    """
     engine = get_engine()
     try:
-        query = "SELECT ticker, sector FROM ticker_registry WHERE is_active = 1"
-        df = pd.read_sql(query, engine)
+        df = pd.read_sql(
+            "SELECT ticker, sector FROM ticker_registry WHERE is_active = 1",
+            engine)
+        combined_map = {}
         for _, row in df.iterrows():
             sector = str(row['sector']).strip()
             ticker = str(row['ticker']).strip()
-            if sector not in combined_map: combined_map[sector] = []
-            if ticker not in combined_map[sector]: combined_map[sector].append(ticker)
-        for sector in combined_map: combined_map[sector] = sorted(combined_map[sector])
+            combined_map.setdefault(sector, []).append(ticker)
+        if not combined_map:
+            return {"sectors": market_map()}
+        for sector in combined_map:
+            combined_map[sector] = sorted(set(combined_map[sector]))
         return {"sectors": combined_map}
     except Exception:
         return {"sectors": market_map()}
