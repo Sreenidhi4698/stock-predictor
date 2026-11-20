@@ -154,41 +154,62 @@ Each run writes a stage-by-stage timing table to the run summary and uploads
 
 The backend repository deploys as its own Vercel project, separate from the UI.
 
-- `api/index.py` re-exports the FastAPI app; Vercel's Python runtime serves an
-  ASGI app exported as `app`.
-- `vercel.json` routes every path to that function.
-- `requirements.txt` is deliberately small — FastAPI, SQLAlchemy, PyMySQL,
-  pandas, numpy, requests, certifi. A Vercel function has a 250 MB unzipped
-  limit and torch alone is about 2 GB, so the modelling and NLP stack lives in
-  `requirements-pipeline.txt` and is installed only by the nightly job.
+There is nothing to configure for routing. Vercel's Python runtime looks for a
+FastAPI instance named `app` at a set of known entrypoints — `app.py`,
+`index.py`, `server.py`, `main.py`, `wsgi.py` or `asgi.py`, at the root or
+inside `src/` or `app/` — and `main.py` already defines one. Every request is
+routed to it, so the app deploys as it runs locally.
+
+An earlier version of this file described an `api/index.py` shim and a
+`vercel.json` with rewrites. Both have been removed: they were written from
+memory, they were the one part of the migration that could not be tested
+locally, and the documented setup does not need them.
+
+- `requirements.txt` is the API's dependency list, and deliberately small. The
+  Python bundle limit is 500 MB uncompressed and torch alone is about 2 GB, so
+  the modelling and NLP stack lives in `requirements-pipeline.txt` and is
+  installed only by the nightly job.
 
   This split is load-bearing. `main.py` is verified to import with torch,
   transformers, xgboost, scikit-learn, shap, gnews, pandas-ta and optuna all
-  blocked. If an API module ever imports one of them, the deploy fails on size
-  rather than silently bloating.
+  blocked, and `tests/test_imports.py` enforces it in CI. If an API module ever
+  imports one of them, the test fails before the deploy does.
 
-Environment variables, in **Project Settings → Environment Variables**:
+- `.python-version` pins 3.13. Vercel defaults to 3.12 otherwise.
+
+### Setting it up
+
+1. In Vercel, **Add New → Project**, and import the backend repository.
+2. Leave the framework preset on whatever it detects; it reads
+   `requirements.txt` and recognises FastAPI.
+3. Add the environment variables below, then deploy.
 
 | Name | Value |
 |---|---|
-| `MARKET_DB_URL` | the TiDB URL |
+| `MARKET_DB_URL` | the TiDB URL, with no `?ssl...` query string |
 | `WRITE_KEY` | a long random string you invent |
 | `ALLOWED_ORIGINS` | `https://your-ui.vercel.app` |
 
-> **Not yet verified end to end.** The entry point imports cleanly and exposes
-> all 26 routes locally, but Vercel's path rewriting was not exercised here —
-> that needs a real deploy. If routes come back 404, check whether the function
-> receives the original path or the rewritten one and adjust `vercel.json`'s
-> `destination` accordingly.
+Check it with:
+
+```bash
+curl https://your-api.vercel.app/api/health
+```
+
+Expect `"database": true` and a recent `latest_bar`.
+
+### Region
+
+Put the function in Singapore (`sin1`), the same region as the TiDB instance.
+The default is US East, which would send every query across the Pacific and
+back for a database and a reader that are both in Asia.
 
 ### Cold starts
 
 A serverless function sleeps when idle, and importing pandas takes a second or
-two. The first request after a quiet period is slow; the rest are not. `db.py`
-sets `pool_pre_ping` and `pool_recycle` so a connection that died while the
-function slept is discarded rather than raising on first use.
-
----
+two, so the first request after a quiet period is slow and the rest are not.
+`db.py` sets `pool_pre_ping` and `pool_recycle`, so a connection that died
+while the function slept is discarded rather than raising on first use.
 
 ## 4. UI — Vercel
 
