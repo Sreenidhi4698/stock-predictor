@@ -60,6 +60,12 @@ STAGES = [
     ("newsfeeds", ["news_feeds.py", "--all", "--limit", "15"], "Sector and world news"),
     ("resolve",   ["prediction_log.py", "--resolve"],  "Score matured predictions"),
     ("train",     ["train.py"],                        "Retrain, predict, log calls"),
+    # Calibration turns a decile into "what names like this historically
+    # returned", which is the only number the UI shows beside a rank. It was
+    # never a pipeline stage, so the table was populated once by hand and
+    # then silently went stale -- and arrived empty on the new database,
+    # leaving every row in the UI showing a dash.
+    ("calibrate", ["signals.py", "--calibrate"],       "Decile -> historical return mapping"),
     ("rank",      ["signals.py", "--rank"],            "Score and rank the universe"),
     ("thesis",    ["thesis.py", "--top", "50"],         "Build and store theses for the shortlist"),
     ("scorecard", ["prediction_log.py", "--scorecard"], "Print live track record"),
