@@ -1,0 +1,50 @@
+name: Watchdog
+
+# The alarm this project did not have.
+#
+# It went ten weeks without running because a desktop was off, and on
+# 14 Dec 2026 a cloud run was killed by the job timeout and left every
+# completed stage marked 'ok'. In both cases the system looked fine from the
+# inside. This looks from the outside and fails when it should not be fine.
+#
+# GitHub emails the repository owner when a scheduled workflow fails, so the
+# failure IS the notification: no service to sign up for, nothing to pay for,
+# and no credential beyond the database secret that already exists.
+on:
+  schedule:
+    # 07:00 UTC = 12:30 IST, about four hours after the nightly job starts at
+    # 03:00 UTC. Long enough that a healthy run has finished (they take 70-120
+    # minutes) and early enough to be useful the same day.
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+# Runs every day including weekends, on purpose. A pipeline that stops on a
+# Friday should not go unnoticed until Monday, and the staleness check already
+# allows for weekends and holidays.
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # Only the API requirements: the watchdog reads the database and does
+      # arithmetic. Installing the pipeline stack here would add minutes to a
+      # job whose whole value is being cheap enough to run every day.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check the pipeline is alive
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+          PYTHONUTF8: "1"
+        run: python watchdog.py
