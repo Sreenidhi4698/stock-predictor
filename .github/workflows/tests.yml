@@ -40,6 +40,13 @@ jobs:
           PYTHONUTF8: "1"
         run: python tests/test_api.py
 
+      # The ticker comes from the URL on a public endpoint, so this is a
+      # regression test with a live exploit behind it, not a precaution.
+      - name: Public API rejects SQL injection
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_sql_injection.py
+
       # A health check that cannot fail is worse than none, so the scenarios
       # it must catch are asserted rather than assumed.
       - name: Watchdog fires on every failure it exists for

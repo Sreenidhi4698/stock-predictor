@@ -1,6 +1,6 @@
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine, text
+from sqlalchemy import bindparam, create_engine, text
 import os
 import pandas as pd
 import numpy as np
@@ -212,8 +212,21 @@ async def get_asset_data(ticker: str):
     ticker = ticker.upper()
     engine = get_engine()
     try:
-        prices_df = pd.read_sql(f"SELECT date, close, sma_50, bb_upper, bb_lower, rsi_14, macd, macd_signal, macd_hist FROM daily_stock_data WHERE ticker='{ticker}' ORDER BY date DESC LIMIT 100", engine)
-        news_df = pd.read_sql(f"SELECT title, publisher, url, article_sentiment FROM stock_news WHERE ticker='{ticker}' ORDER BY ABS(article_sentiment) DESC, date DESC LIMIT 4", engine)
+        # Bound parameters, not interpolation. This endpoint takes the
+        # ticker from the URL path and the API is public, so a quote in
+        # that string reached the SQL parser: RELIANCE.NS' OR '1'='1
+        # returned rows, and a bare apostrophe returned a 500 carrying
+        # the query back out.
+        prices_df = pd.read_sql(
+            text("SELECT date, close, sma_50, bb_upper, bb_lower, rsi_14, macd, "
+                 "macd_signal, macd_hist FROM daily_stock_data "
+                 "WHERE ticker = :t ORDER BY date DESC LIMIT 100"),
+            engine, params={"t": ticker})
+        news_df = pd.read_sql(
+            text("SELECT title, publisher, url, article_sentiment "
+                 "FROM stock_news WHERE ticker = :t "
+                 "ORDER BY ABS(article_sentiment) DESC, date DESC LIMIT 4"),
+            engine, params={"t": ticker})
         
         with engine.connect() as conn:
             pred = conn.execute(text("SELECT predicted_return_7d, predicted_return_30d, justification, shap_values FROM latest_predictions WHERE ticker=:t ORDER BY prediction_date DESC LIMIT 1"), {"t": ticker}).fetchone()
@@ -280,17 +293,19 @@ async def generate_portfolio(amount: float = 100000.0):
             raise HTTPException(status_code=400, detail="Not enough diverse data to build a safe portfolio.")
             
         tickers = [s['ticker'] for s in selected_stocks]
-        tickers_str = "','".join(tickers)
-        price_query = text(f"""
-            SELECT ticker, close 
-            FROM daily_stock_data 
-            WHERE ticker IN ('{tickers_str}') 
+        # expanding=True binds the list as real parameters instead of
+        # pasting a quoted string together.
+        price_query = text("""
+            SELECT ticker, close
+            FROM daily_stock_data
+            WHERE ticker IN :tickers
             AND date = (SELECT MAX(date) FROM daily_stock_data WHERE ticker = daily_stock_data.ticker)
-        """)
-        
+        """).bindparams(bindparam("tickers", expanding=True))
+
         prices = {}
         with engine.connect() as conn:
-            price_rows = conn.execute(price_query).mappings().fetchall()
+            price_rows = conn.execute(
+                price_query, {"tickers": tickers}).mappings().fetchall()
             for row in price_rows:
                 prices[row['ticker']] = row['close']
                 

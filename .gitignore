@@ -25,3 +25,4 @@ tests/*.db
 # keep it, back it up, but never commit it.
 export/
 irreplaceable_*.json
+tests/*.db
