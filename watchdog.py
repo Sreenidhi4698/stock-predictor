@@ -28,6 +28,7 @@ import sys
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from db import get_engine
 
@@ -52,6 +53,17 @@ MAX_DAYS_WITHOUT_NEW_PREDICTIONS = 5
 # Next-day ranges are refused, without failing the run, when their answer is
 # already public. That is right once and a fault if it keeps happening.
 MAX_WEEKDAYS_WITHOUT_RANGES = 4
+
+# A news source that stops answering looks like a quiet day from the inside: the
+# stages report it and carry on. (source, label, does losing it matter enough to
+# raise the alarm). Results dates do: ranges hold 89% of closes after results
+# with them and 65% without.
+NEWS_SOURCES = [("results_dates", "results dates", True),
+                ("company_news", "company news", True),
+                ("filings", "exchange announcements", False),
+                ("world_links", "world event links", False)]
+MAX_WEEKDAYS_WITHOUT_NEWS = 4
+MIN_NEWS_COVERAGE = 0.8
 
 
 def as_date(value):
@@ -131,6 +143,13 @@ def check(engine, rep):
             stages = stages_of(run)
         newest_range = as_date(c.execute(
             text("SELECT MAX(as_of) FROM next_day_forecasts")).scalar())
+        n_active = c.execute(text(
+            "SELECT COUNT(*) FROM ticker_registry WHERE is_active = 1")).scalar()
+        try:
+            sources = {s: (as_date(at), int(n)) for s, at, n in c.execute(
+                text("SELECT source, checked_at, found FROM source_checks"))}
+        except SQLAlchemyError:
+            sources = {}
         newest_call, total_calls, scored = c.execute(text("""
             SELECT MAX(made_on), COUNT(*), SUM(resolved_on IS NOT NULL)
               FROM prediction_log""")).fetchone()
@@ -199,6 +218,21 @@ def check(engine, rep):
             rep.fail("next-day ranges have stopped", detail)
         else:
             rep.ok("next-day ranges are being issued", detail)
+
+    # 7. Are the news sources still answering?
+    for source, label, serious in NEWS_SOURCES:
+        if source not in sources:
+            rep.warn(label, "never reached yet")
+            continue
+        at, found = sources[source]
+        behind = weekdays_between(at, today)
+        detail = f"last reached {at}, {found:,} found"
+        if behind > MAX_WEEKDAYS_WITHOUT_NEWS:
+            (rep.fail if serious else rep.warn)(f"{label} has stopped", detail)
+        elif source == "company_news" and found < MIN_NEWS_COVERAGE * (n_active or 1):
+            rep.warn(label, f"only {found} of {n_active} stocks checked on {at}")
+        else:
+            rep.ok(label, detail)
 
 
 def main():

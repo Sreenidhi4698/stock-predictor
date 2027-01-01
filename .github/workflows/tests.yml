@@ -54,6 +54,11 @@ jobs:
           PYTHONUTF8: "1"
         run: python tests/test_next_day.py
 
+      - name: Company news, results dates and world links
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_company_news.py
+
       # A health check that cannot fail is worse than none, so the scenarios
       # it must catch are asserted rather than assumed.
       - name: Watchdog fires on every failure it exists for

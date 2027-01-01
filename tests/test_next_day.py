@@ -4,7 +4,6 @@ Everything here runs on made-up prices, with no network and no database.
 """
 import os
 import sys
-import types
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -13,10 +12,6 @@ os.environ["MARKET_DB_URL"] = "sqlite:///:memory:"
 
 import numpy as np
 import pandas as pd
-
-# ingest imports gnews at module level. It is a pipeline dependency that CI does
-# not install for these tests, and nothing here fetches news.
-sys.modules.setdefault("gnews", types.SimpleNamespace(GNews=None))
 
 import ingest
 import next_day as nd

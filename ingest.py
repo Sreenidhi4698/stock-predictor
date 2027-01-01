@@ -3,14 +3,9 @@ import requests
 import time
 import numpy as np
 from datetime import datetime, timedelta, timezone
-from gnews import GNews
 from sqlalchemy import create_engine, text
 
 from db import get_engine  # connection resolved in one place
-
-# Import HuggingFace Transformers for Deep NLP
-import warnings
-warnings.filterwarnings('ignore') # Suppress verbose AI model warnings
 
 # NSE trades 09:15-15:30 IST. Yahoo publishes a bar for the session in progress,
 # so a job running during market hours writes a partial close that features and
@@ -34,35 +29,6 @@ def drop_unsettled_session(df, date_col="date"):
 
 
 
-
-# Initialize FinBERT AI Model Pipeline (Will download ~400MB on first run)
-_sentiment_analyzer = None
-
-
-def get_sentiment_analyzer():
-    """FinBERT, loaded on first use rather than at import.
-
-    This used to run at module scope, so merely importing ingest.py pulled in
-    transformers and torch and downloaded ~400MB of weights — even for a run
-    that fetches no news at all, and even for `--repair`, which only touches
-    prices. On CI that is a multi-GB install and a long download on every job.
-
-    Returns None if the model cannot be loaded, and callers fall back to
-    neutral sentiment. A missing sentiment score is a degraded nice-to-have;
-    it is not worth failing an ingest over, particularly for a feature that is
-    non-zero on 0.71% of rows and carries no measured predictive weight.
-    """
-    global _sentiment_analyzer
-    if _sentiment_analyzer is None:
-        try:
-            from transformers import pipeline
-            print("🧠 Loading FinBERT Deep NLP Engine...")
-            _sentiment_analyzer = pipeline("sentiment-analysis",
-                                           model="ProsusAI/finbert")
-        except Exception as e:
-            print(f"⚠️ FinBERT unavailable ({e}); storing neutral sentiment.")
-            _sentiment_analyzer = False
-    return _sentiment_analyzer or None
 
 def get_active_tickers(engine):
     query = "SELECT ticker FROM ticker_registry WHERE is_active = 1"
@@ -93,58 +59,6 @@ def fetch_company_profile(ticker):
         print(f"   profile lookup failed for {ticker}: {e}")
     return ticker, "General Market", "Diversified Asset"
 
-
-def compute_finbert_batch(texts):
-    """Score a list of headlines in one pass.
-
-    Measured cost of the old per-article loop was 6.1s for ten articles, which
-    over 503 tickers was 51 of the 75 minute ingest — the single largest item.
-    Transformers batches internally, so handing it the whole list at once is
-    several times faster than calling it ten times.
-    """
-    if not texts:
-        return []
-    analyzer = get_sentiment_analyzer()
-    if analyzer is None:
-        return [0.0] * len(texts)
-    try:
-        results = analyzer([t[:512] for t in texts], batch_size=16)
-    except Exception:
-        return [0.0] * len(texts)
-    out = []
-    for r in results:
-        score = float(r.get("score", 0.0))
-        label = r.get("label", "neutral")
-        out.append(score if label == "positive"
-                   else -score if label == "negative" else 0.0)
-    return out
-
-
-def compute_finbert_sentiment(title, description):
-    """
-    Passes text through the ProsusAI/finbert Deep Learning model.
-    Returns: -1.0 to 1.0 based on neural network classification.
-    """
-    text_content = f"{str(title)}. {str(description)}"
-    # FinBERT has a 512 token limit, so we safely truncate
-    text_content = text_content[:512] 
-    
-    analyzer = get_sentiment_analyzer()
-    if analyzer is None:
-        return 0.0
-    try:
-        result = analyzer(text_content)[0]
-        label = result['label']
-        score = result['score'] # Confidence score (0.0 to 1.0)
-        
-        if label == 'positive':
-            return float(score)
-        elif label == 'negative':
-            return float(-score)
-        else:
-            return 0.0 # Neutral
-    except Exception as e:
-        return 0.0
 
 def ingest_macro_data(engine):
     print("🌍 Syncing Macroeconomic Data (^NSEI, USD/INR)...")
@@ -386,57 +300,11 @@ def ingest_prices(ticker, engine, full=False):
         print(f"❌ Price ingestion failed for {ticker}: {e}")
 
 def ingest_news(ticker, engine):
-    """Fetch and score headlines.
+    """News for one stock on request. The nightly job covers every stock in its
+    own stage; see news_feeds.py."""
+    import news_feeds
+    news_feeds.ingest_companies(engine, only={ticker}, days=30)
 
-    Deduplication is on (ticker, date, title), NOT url: Google News rotates its
-    redirect URLs between fetches, so a url-keyed upsert never matched and every
-    nightly run re-inserted the entire feed. That left 84% of stock_news as
-    duplicates and made daily_sentiment_score a weighted average of how many
-    times an article happened to be re-scraped.
-    """
-    print(f"📰 Scraping live financial news & running FinBERT for {ticker}...")
-    try:
-        google_news = GNews(language='en', max_results=10)
-        news_items = google_news.get_news(f"{ticker.replace('.NS', '')} stock OR share")
-        if not news_items: return
-        
-        blobs = [f"{i.get('title','')}. {i.get('description','')}"
-                 for i in news_items]
-        scores = compute_finbert_batch(blobs)
-
-        records = []
-        for item, sentiment in zip(news_items, scores):
-            title = item.get('title', '')
-            description = item.get('description', '')
-
-            # --- NEW: ADD URL TRUNCATION SAFETY CHECK ---
-            url = item.get('url', '')
-            if len(url) > 2000:  # Assuming you altered the table to TEXT, 2000 is a safe maximum for web URLs
-                url = url[:2000]
-            
-            records.append({
-                "date": pd.to_datetime(item['published date']).strftime('%Y-%m-%d %H:%M:%S'),
-                "ticker": ticker,
-                "title": title,
-                "description": description,
-                "url": item.get('url', ''),
-                "publisher": item.get('publisher', {}).get('title', 'Unknown Source'),
-                "article_sentiment": float(sentiment)
-            })
-            
-        upsert_query = text("""
-            INSERT INTO stock_news (date, ticker, title, description, url, publisher, article_sentiment)
-            VALUES (:date, :ticker, :title, :description, :url, :publisher, :article_sentiment)
-            ON DUPLICATE KEY UPDATE
-                description=VALUES(description), url=VALUES(url),
-                article_sentiment=VALUES(article_sentiment);
-        """)
-        
-        with engine.begin() as conn:
-            conn.execute(upsert_query, records)
-        print(f"   -> Processed {len(records)} articles via FinBERT.")
-    except Exception as e:
-        print(f"⚠️ News mapping failed for {ticker}: {e}")
 
 def repair_missing_bars(engine, max_passes=3, delay=1.0):
     """Re-fetch tickers whose latest bar lags the rest of the market.
@@ -506,51 +374,6 @@ def repair_missing_bars(engine, max_passes=3, delay=1.0):
     return still
 
 
-def select_news_targets(engine, tickers, slice_of=7):
-    """Decide which tickers get a fresh news pull tonight.
-
-    Measured: the GNews fetch is 5.55s per ticker against 0.17s for FinBERT and
-    0.6s for prices. Pulling news for all 503 names nightly therefore cost ~46
-    of the 75 minute ingest — for a feature that is non-zero on 0.71% of rows
-    and carries no measured predictive weight, and that anyone only ever READS
-    for the one ticker they happen to open.
-
-    So news is prioritised rather than blanket-refreshed:
-      * everything currently held           — the exit engine reads these
-      * the top 50 by rank                  — what the screener shows first
-      * a rotating 1/7 slice                — everything else stays under a
-                                              week old
-    A ticker opened in the UI triggers the JIT path, which fetches its news on
-    demand regardless of this schedule.
-    """
-    from datetime import date
-    priority, reasons = set(), {}
-
-    with engine.connect() as conn:
-        for t in conn.execute(text(
-                "SELECT DISTINCT ticker FROM portfolio_transactions")).fetchall():
-            priority.add(t[0]); reasons[t[0]] = "held"
-        for t in conn.execute(text(
-                "SELECT ticker FROM stock_rankings WHERE horizon_days = 30 "
-                "AND as_of = (SELECT MAX(as_of) FROM stock_rankings) "
-                "ORDER BY rank_pos LIMIT 50")).fetchall():
-            priority.setdefault(t[0], None) if False else priority.add(t[0])
-            reasons.setdefault(t[0], "top-ranked")
-
-    # Deterministic rotation: which slice depends only on the day, so every
-    # ticker comes round on a fixed cycle rather than at random.
-    today_slice = date.today().toordinal() % slice_of
-    rotating = {t for i, t in enumerate(sorted(tickers)) if i % slice_of == today_slice}
-    for t in rotating:
-        reasons.setdefault(t, "rotation")
-
-    targets = (priority | rotating) & set(tickers)
-    held = sum(1 for t in targets if reasons.get(t) == "held")
-    print(f"📰 News tonight: {len(targets)} of {len(tickers)} tickers "
-          f"({held} held, top-50 ranked, 1/{slice_of} rotation).")
-    return targets
-
-
 def process_single_ticker(ticker, engine, with_news=True):
     with engine.connect() as conn:
         exists = conn.execute(text("SELECT 1 FROM ticker_registry WHERE ticker=:t"), {"t": ticker}).fetchone()
@@ -597,16 +420,11 @@ if __name__ == "__main__":
     else:
         print("🚀 System executing bulk registry processing...")
         all_tickers = get_active_tickers(engine)
-        news_targets = select_news_targets(engine, all_tickers)
 
         for ticker in all_tickers:
-            wants_news = ticker in news_targets
-            print(f"\n--- Ingesting: {ticker}{' +news' if wants_news else ''} ---")
-            process_single_ticker(ticker, engine, with_news=wants_news)
-            # Throttle in proportion to what was actually requested. A
-            # price-only ticker is one cheap Yahoo call and does not warrant
-            # the same pause as one that also scraped Google News.
-            time.sleep(1.0 if wants_news else 0.3)
+            print(f"\n--- Ingesting: {ticker} ---")
+            process_single_ticker(ticker, engine, with_news=False)
+            time.sleep(0.3)
 
         # The session settles while this loop runs, so the names processed first
         # were asked too early. Ask again for just those.

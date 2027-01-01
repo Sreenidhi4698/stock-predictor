@@ -1,0 +1,40 @@
+name: Exchange news
+
+# NSE announcements and results dates, between nightly runs. Companies file late
+# in the evening and on Saturdays, when the nightly job does not run, and a
+# results date missed is a range that is too narrow on the day it matters most.
+# One small job: no model, no prices.
+on:
+  schedule:
+    - cron: "23 1,7,13,18 * * *"
+  push:
+    paths: [company_events.py, .github/workflows/exchange-news.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: exchange-news
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -q -r requirements.txt
+
+      # Prints which source answered. A source that stays silent for days is
+      # the watchdog's job to report; one missed check is not an emergency.
+      - name: Collect
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+          PYTHONUTF8: "1"
+        run: python company_events.py --update | tee -a "$GITHUB_STEP_SUMMARY"

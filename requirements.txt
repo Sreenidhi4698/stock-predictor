@@ -5,7 +5,7 @@
 # in requirements-pipeline.txt and is installed only by the nightly job.
 #
 # This split is load-bearing: main.py is verified to import with torch,
-# transformers, xgboost, scikit-learn, shap, gnews, pandas-ta and optuna all
+# transformers, xgboost, scikit-learn, shap, pandas-ta and optuna all
 # blocked. If an API module ever imports one of those, the deployment breaks
 # rather than quietly bloating.
 

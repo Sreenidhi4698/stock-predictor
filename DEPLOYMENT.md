@@ -178,7 +178,7 @@ locally, and the documented setup does not need them.
   installed only by the nightly job.
 
   This split is load-bearing. `main.py` is verified to import with torch,
-  transformers, xgboost, scikit-learn, shap, gnews, pandas-ta and optuna all
+  transformers, xgboost, scikit-learn, shap, pandas-ta and optuna all
   blocked, and `tests/test_imports.py` enforces it in CI. If an API module ever
   imports one of them, the test fails before the deploy does.
 

@@ -35,7 +35,8 @@ ALL_STAGES = ["ingest", "repair", "features", "verify", "universe", "fundament",
 
 
 def build(bar_date, stages, statuses=None, total_secs=5000,
-          newest_call=None, calls=1000, newest_range=TODAY, running=None):
+          newest_call=None, calls=1000, newest_range=TODAY, running=None,
+          news=None):
     """A throwaway database in a particular state of health."""
     eng = sa.create_engine("sqlite://")
     statuses = statuses or ["ok"] * len(stages)
@@ -50,6 +51,15 @@ def build(bar_date, stages, statuses=None, total_secs=5000,
         if newest_range:
             c.execute(text("INSERT INTO next_day_forecasts VALUES (:d)"),
                       {"d": newest_range.isoformat()})
+        c.execute(text("CREATE TABLE ticker_registry (ticker TEXT, is_active INT)"))
+        for i in range(10):
+            c.execute(text("INSERT INTO ticker_registry VALUES (:t, 1)"), {"t": f"S{i}"})
+        if news is not None:
+            c.execute(text("CREATE TABLE source_checks (source TEXT, checked_at DATETIME,"
+                           " found INT, detail TEXT)"))
+            for source, (day, found) in news.items():
+                c.execute(text("INSERT INTO source_checks VALUES (:s,:d,:f,'')"),
+                          {"s": source, "d": f"{day} 12:00:00", "f": found})
         # A second, newer run that has recorded only its first stages.
         for st in running or []:
             c.execute(text("INSERT INTO pipeline_runs (run_id, stage, started_at,"
@@ -128,6 +138,25 @@ ok &= run("database empty / wiped",
 
 ok &= run("no runs ever recorded",
           build(weekdays_ago(0), [], newest_call=TODAY), True)
+
+NEWS_OK = {s: (TODAY, 10) for s, _, _ in watchdog.NEWS_SOURCES}
+ok &= run("every news source answering",
+          build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY, news=NEWS_OK), False)
+
+ok &= run("results dates stopped arriving",
+          build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY,
+                news={**NEWS_OK, "results_dates": (weekdays_ago(6), 10)}), True)
+
+ok &= run("company news stopped arriving",
+          build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY,
+                news={**NEWS_OK, "company_news": (weekdays_ago(6), 10)}), True)
+
+rep = watchdog.Report(quiet=True)
+watchdog.check(build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY,
+                     news={**NEWS_OK, "company_news": (TODAY, 3)}), rep)
+partial = any("only 3 of 10" in n for n in rep.notes) and not rep.problems
+print(f"  {'PASS' if partial else 'FAIL'}  news for only some stocks warns without failing")
+ok &= partial
 
 print("\n=== the timeout warning (does not fail, but must be said) ===")
 rep = watchdog.Report(quiet=True)

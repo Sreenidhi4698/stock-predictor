@@ -20,6 +20,8 @@ How the range is made
 ---------------------
 1. A regression predicts the size of tomorrow's move from how much this stock
    and the whole market have been moving over the last 1 to 60 sessions.
+   It also knows whether the company is about to report results or just has.
+   Price-only ranges (range-v1) held only 65% of closes right after results.
 2. Past errors, scaled by that prediction, say how many multiples of it are
    needed to contain 90% of outcomes.
 3. After each session the multiples shift according to how many stocks fell
@@ -42,10 +44,12 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import SQLAlchemyError
 
+import company_events as ce
 from db import get_engine
 
-MODEL_VERSION = "range-v1"
+MODEL_VERSION = "range-v2"     # v2 (1 Jan 2027): knows results dates
 COVERAGE = 0.90
 TAIL = (1 - COVERAGE) / 2
 
@@ -67,7 +71,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 # From --backtest. Shown in the UI until there is a live record to show.
 BACKTEST = {"measured_on": "2027-01-01", "days": 582, "coverage": 0.9008,
             "half_width": 0.0349, "naive_coverage": 0.8982,
-            "naive_half_width": 0.0362, "worst_day": 0.2462}
+            "naive_half_width": 0.0362, "worst_day": 0.2549}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS next_day_forecasts (
@@ -98,10 +102,45 @@ def ensure_schema(engine):
 # --- MODEL -------------------------------------------------------------------
 
 FEATURES = ["abs_1", "abs_3", "abs_10", "abs_60", "hl_1", "hl_5",
-            "mkt_abs_1", "mkt_abs_5", "mkt_ret_1", "mkt_vol"]
+            "mkt_abs_1", "mkt_abs_5", "mkt_ret_1", "mkt_vol",
+            "res_next", "res_today", "res_next_vol", "res_today_vol"]
 
 
-def build_features(px):
+def next_weekday(d):
+    d = pd.Timestamp(d) + pd.Timedelta(days=1)
+    while d.weekday() >= 5:
+        d += pd.Timedelta(days=1)
+    return d
+
+
+def flag_results(d, results):
+    """Mark sessions with results due before the next close, or out that day.
+
+    Only dates announced by that session's own close count. Results on a
+    Saturday land on Monday's price, so they belong to Friday's forecast.
+    """
+    d["res_next"] = d["res_today"] = 0.0
+    if results is not None and len(results):
+        sessions = pd.DatetimeIndex(np.sort(d["date"].unique()))
+        ahead = sessions.append(pd.DatetimeIndex([next_weekday(sessions[-1])]))
+        r = results.copy()
+        r["meeting_date"] = pd.to_datetime(r["meeting_date"])
+        r["announced_at"] = pd.to_datetime(r["announced_at"])
+        at = ahead.searchsorted(r["meeting_date"])      # first session >= meeting
+        upcoming = r[(at > 0) & (at < len(ahead))].copy()
+        upcoming["date"] = ahead[at[(at > 0) & (at < len(ahead))] - 1]
+        same_day = r.assign(date=r["meeting_date"])
+        index = pd.MultiIndex.from_frame(d[["ticker", "date"]])
+        for col, q in (("res_next", upcoming), ("res_today", same_day)):
+            q = q[q["announced_at"] <= q["date"] + pd.Timedelta(hours=15, minutes=30)]
+            d[col] = index.isin(pd.MultiIndex.from_frame(q[["ticker", "date"]])).astype(float)
+    # Results shake a jumpy stock by more than a calm one.
+    d["res_next_vol"] = d["res_next"] * d["abs_60"]
+    d["res_today_vol"] = d["res_today"] * d["abs_60"]
+    return d
+
+
+def build_features(px, results=None):
     """One row per stock and session, using nothing later than that session.
 
     `next_ret` is the outcome and is NaN on each stock's latest bar.
@@ -134,6 +173,7 @@ def build_features(px):
     mkt["mkt_ret_1"] = mkt["m"].abs()
     mkt["mkt_vol"] = np.sqrt((mkt["m"] ** 2).ewm(halflife=10).mean())
     d = d.merge(mkt.drop(columns="m"), left_on="date", right_index=True, how="left")
+    d = flag_results(d, results)
 
     d = d.dropna(subset=FEATURES + ["naive_scale"])
     return d[(d["bars"] >= MIN_HISTORY) & (d["naive_scale"] > 0)].reset_index(drop=True)
@@ -205,7 +245,8 @@ def summarise(f):
             "naive_coverage": float(naive.mean()),
             "naive_half_width": float((f["naive_high"] - f["naive_low"]).mean() / 2),
             "worst_day": float(daily.min()),
-            "days_above_80": float((daily >= 0.8).mean())}
+            "days_above_80": float((daily >= 0.8).mean()),
+            "results_coverage": float(inside[(f["res_next"] > 0) | (f["res_today"] > 0)].mean())}
 
 
 # --- NIGHTLY -----------------------------------------------------------------
@@ -215,6 +256,16 @@ def load_prices(engine, days=LOAD_DAYS):
         text("SELECT ticker, date, open, high, low, close FROM daily_stock_data "
              "WHERE date >= :since"),
         engine, params={"since": (datetime.now() - timedelta(days=days)).date()})
+
+
+def load_results(engine, days=LOAD_DAYS):
+    """Results dates, or None. Without them the ranges are range-v1's, which is
+    worse around results but better than issuing none."""
+    try:
+        return ce.load_results(engine, (datetime.now() - timedelta(days=days)).date())
+    except SQLAlchemyError as e:
+        print(f"[next-day] No results dates ({type(e).__name__}); using prices only.")
+        return None
 
 
 def target_already_closed(as_of, now=None):
@@ -236,7 +287,7 @@ def target_already_closed(as_of, now=None):
 
 def make_forecasts(engine, now=None):
     px = load_prices(engine)
-    f = walk_forward(build_features(px))
+    f = walk_forward(build_features(px, load_results(engine)))
     if f.empty:
         raise SystemExit("[next-day] Not enough price history to issue ranges.")
     latest = pd.to_datetime(px["date"]).max()
@@ -262,7 +313,9 @@ def make_forecasts(engine, now=None):
                  naive_low, naive_high, model_version, created_at)
             VALUES (:ticker, :as_of, :base, :low, :high, :nlow, :nhigh, :v, :now)
         """), rows)
-    print(f"[next-day] Ranges for {len(rows)} stocks from the {as_of} close; "
+    near = int(((f["res_next"] > 0) | (f["res_today"] > 0)).sum())
+    print(f"[next-day] Ranges for {len(rows)} stocks from the {as_of} close, "
+          f"{near} widened for results; "
           f"typical range +/-{(f['high'] - f['low']).median() / 2:.1%}.")
     return len(rows)
 
@@ -349,12 +402,30 @@ def scorecard(engine, recent=30):
                         "coverage": float(d["coverage"])} for d in days[:recent]]}
 
 
+def upcoming_results(engine, ticker, as_of, model_version):
+    """The next results date, and whether the current range allowed for it."""
+    try:
+        with engine.connect() as c:
+            row = c.execute(text("""
+                SELECT meeting_date, announced_at FROM results_dates
+                 WHERE ticker = :t AND meeting_date >= :d
+                 ORDER BY meeting_date LIMIT 1"""), {"t": ticker, "d": as_of}).fetchone()
+    except SQLAlchemyError:
+        return None
+    if not row:
+        return None
+    meeting, as_of = pd.Timestamp(row[0]), pd.Timestamp(as_of)
+    return {"date": str(meeting.date()),
+            "widened": bool(model_version != "range-v1" and meeting <= next_weekday(as_of)
+                            and pd.Timestamp(row[1]) <= as_of + pd.Timedelta(hours=15, minutes=30))}
+
+
 def for_ticker(engine, ticker, history=10):
     """The newest range for one stock, and how its recent ones turned out."""
     with engine.connect() as c:
         rows = c.execute(text("""
             SELECT as_of, base_close, low_return, high_return, target_date,
-                   actual_return, inside
+                   actual_return, inside, model_version
               FROM next_day_forecasts WHERE ticker = :t
              ORDER BY as_of DESC LIMIT :n"""),
             {"t": ticker, "n": history + 1}).mappings().fetchall()
@@ -381,6 +452,8 @@ def for_ticker(engine, ticker, history=10):
             # True between the market close and the nightly run that grades it.
             "awaiting_grade": target_already_closed(pd.Timestamp(rows[0]["as_of"]).date()),
             "forecast": prices(rows[0]), "history": scored[:history],
+            "results": upcoming_results(engine, ticker, rows[0]["as_of"],
+                                        rows[0]["model_version"]),
             "scored": int(total[0]),
             "coverage": float(total[1]) if total[1] is not None else None}
 
@@ -404,7 +477,8 @@ if __name__ == "__main__":
     args = ap.parse_args()
     eng = get_engine()
     if args.backtest:
-        for k, v in summarise(walk_forward(build_features(load_prices(eng, 3000)))).items():
+        for k, v in summarise(walk_forward(build_features(
+                load_prices(eng, 3000), load_results(eng, 3000)))).items():
             print(f"  {k:<18}{v:.4f}" if isinstance(v, float) else f"  {k:<18}{v}")
     elif args.run:
         ensure_schema(eng)

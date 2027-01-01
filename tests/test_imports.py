@@ -3,7 +3,7 @@
 requirements.txt is deliberately small so the API fits in a serverless
 function's 250MB limit. torch alone is about 2GB. Nothing enforces that at
 import time, so this does: if an API module ever grows an import of torch,
-transformers, xgboost, scikit-learn, shap, gnews, pandas-ta or optuna, the
+transformers, xgboost, scikit-learn, shap, pandas-ta or optuna, the
 deploy would fail on size — this fails first, with a clear reason.
 """
 import importlib.abc
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("MARKET_DB_URL", "sqlite:///:memory:")
 
 HEAVY = {"torch", "transformers", "xgboost", "sklearn", "shap",
-         "gnews", "pandas_ta", "optuna"}
+         "pandas_ta", "optuna"}
 attempted = []
 
 

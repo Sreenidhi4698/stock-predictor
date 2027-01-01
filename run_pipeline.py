@@ -51,13 +51,18 @@ LOG_DIR = os.path.join(HERE, "logs")
 #   resolve must run after ingest brings in fresh prices, but before train
 #     replaces the model that made the calls.
 STAGES = [
-    ("ingest",    ["ingest.py"],                       "Fetch prices, news, macro"),
+    ("ingest",    ["ingest.py"],                       "Fetch prices and macro"),
     ("repair",    ["ingest.py", "--repair"],            "Re-fetch tickers missing the latest bar"),
+    # The news stages report a dead source and carry on: a night without news is
+    # not worth losing the night's prices and ranges over. watchdog.py notices.
+    ("news",      ["news_feeds.py", "--companies"],     "Company news for every stock"),
+    ("events",    ["company_events.py", "--update"],    "NSE announcements and results dates"),
     ("features",  ["features.py"],                     "Recompute indicators and targets"),
     ("verify",    ["verify_data.py"],                  "Assert the latest bar actually landed"),
     ("universe",  ["bhavcopy.py", "--backfill-recent"], "Point-in-time NSE universe"),
     ("fundament", ["fundamentals.py", "--stale", "7"], "Refresh fundamentals older than a week"),
     ("newsfeeds", ["news_feeds.py", "--all", "--limit", "15"], "Sector and world news"),
+    ("links",     ["world_links.py", "--update"],      "Measure which world events move which stocks"),
     ("resolve",   ["prediction_log.py", "--resolve"],  "Score matured predictions"),
     ("train",     ["train.py"],                        "Retrain, predict, log calls"),
     # Calibration turns a decile into "what names like this historically

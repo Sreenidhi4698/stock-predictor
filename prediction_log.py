@@ -3,7 +3,8 @@ Prediction accountability log.
 
 Every prediction the system serves is written here the moment it is made, and
 scored exactly once, later, when its horizon has actually matured. Rows are
-never rewritten after they resolve.
+never rewritten after they resolve, except to correct a grade that was measured
+across a stock split; see regrade(), which keeps the original.
 
 This is the only evaluation in the project that cannot be inflated by in-sample
 fit: at the time each row is written, the outcome does not exist yet. Compare
@@ -29,7 +30,7 @@ CLI
 import argparse
 import hashlib
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS prediction_log (
 def ensure_schema(engine):
     with engine.begin() as conn:
         conn.execute(text(SCHEMA))
+        conn.execute(text(CORRECTIONS_SCHEMA))
 
 
 def model_fingerprint(*paths):
@@ -243,6 +245,79 @@ def resolve_pending(engine):
     return len(updates)
 
 
+# --- CORRECT -----------------------------------------------------------------
+
+CORRECTIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS prediction_log_corrections (
+    prediction_id           BIGINT       NOT NULL PRIMARY KEY,
+    corrected_at            DATETIME     NOT NULL,
+    reason                  VARCHAR(200) NOT NULL,
+    old_realized_return     DOUBLE       NULL,
+    old_price_at_resolution DOUBLE       NULL,
+    old_direction_correct   TINYINT      NULL,
+    old_abs_error           DOUBLE       NULL,
+    new_realized_return     DOUBLE       NULL
+)
+"""
+
+
+def misgraded(engine, tolerance=0.02):
+    """Scored calls whose grade disagrees with today's price history.
+
+    Both prices are read from the same history here, so a gap means the grade
+    was taken across a split. Anything else this finds is worth a look by hand.
+    """
+    df = pd.read_sql(text("""
+        SELECT p.id, p.ticker, p.made_on, p.horizon_days, p.predicted_return,
+               p.realized_return, a.close AS entry_close, b.close AS exit_close
+          FROM prediction_log p
+          JOIN daily_stock_data a ON a.ticker = p.ticker AND a.date = p.made_on
+          JOIN daily_stock_data b ON b.ticker = p.ticker AND b.date = p.resolved_on
+         WHERE p.resolved_on IS NOT NULL
+    """), engine)
+    df["regraded"] = df["exit_close"] / df["entry_close"] - 1.0
+    return df[(df["regraded"] - df["realized_return"]).abs() > tolerance]
+
+
+def regrade(engine, ids, reason):
+    """Correct the grade of specific calls, keeping the old one.
+
+    The one exception to "rows are never rewritten": the outcome was measured
+    wrongly. What was predicted, when, and at what price is never touched, each
+    call can be corrected once, and it takes explicit ids, so this cannot become
+    a way to tidy up bad results.
+    """
+    with engine.begin() as conn:
+        conn.execute(text(CORRECTIONS_SCHEMA))
+    wrong = misgraded(engine).set_index("id")
+    not_wrong = [i for i in ids if i not in wrong.index]
+    if not_wrong:
+        raise ValueError(f"not misgraded, refusing to change: {not_wrong}")
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    with engine.begin() as conn:
+        for i in ids:
+            row = wrong.loc[i]
+            new = float(row["regraded"])
+            conn.execute(text("""
+                INSERT INTO prediction_log_corrections
+                SELECT id, :now, :reason, realized_return, price_at_resolution,
+                       direction_correct, abs_error, :new
+                  FROM prediction_log WHERE id = :id
+            """), {"id": int(i), "now": now, "reason": reason[:200], "new": new})
+            conn.execute(text("""
+                UPDATE prediction_log
+                   SET realized_return = :new, price_at_resolution = :exit,
+                       direction_correct = :ok, abs_error = :err
+                 WHERE id = :id
+            """), {"id": int(i), "new": new, "exit": float(row["exit_close"]),
+                   "ok": int((float(row["predicted_return"]) > 0) == (new > 0)),
+                   "err": abs(new - float(row["predicted_return"]))})
+    print(f"[regrade] Corrected {len(ids)} calls; old grades kept in "
+          f"prediction_log_corrections.")
+    return len(ids)
+
+
 # --- SCORE -------------------------------------------------------------------
 
 def _rank_ic(group):
@@ -349,9 +424,22 @@ if __name__ == "__main__":
     parser.add_argument("--scorecard", action="store_true", help="print the report")
     parser.add_argument("--ticker", type=str, help="restrict scorecard to one ticker")
     parser.add_argument("--since", type=str, help="restrict scorecard to made_on >= YYYY-MM-DD")
+    parser.add_argument("--misgraded", action="store_true",
+                        help="list grades that disagree with the price history")
+    parser.add_argument("--regrade", type=int, nargs="+", metavar="ID",
+                        help="correct these misgraded calls, keeping the old grade")
+    parser.add_argument("--reason", type=str, default="graded across a stock split")
     args = parser.parse_args()
 
     eng = get_engine()
+
+    if args.regrade:
+        regrade(eng, args.regrade, args.reason)
+    if args.misgraded:
+        found = misgraded(eng)
+        print(f"[misgraded] {len(found)}")
+        if len(found):
+            print(found.to_string(index=False))
 
     if args.init or args.resolve:
         ensure_schema(eng)
@@ -360,5 +448,6 @@ if __name__ == "__main__":
         resolve_pending(eng)
     if args.scorecard:
         print_scorecard(eng, ticker=args.ticker, since=args.since)
-    if not (args.init or args.resolve or args.scorecard):
+    if not (args.init or args.resolve or args.scorecard
+            or args.misgraded or args.regrade):
         parser.print_help()

@@ -18,7 +18,6 @@ pandas-ta>=0.4.71b0
 # torch wheel, which skips the CUDA payload.
 transformers>=5.12,<6
 torch>=2.12,<3
-gnews>=0.8,<1
 
 # Hyperparameter search. Used by optimize.py, which is currently disabled: it
 # minimised MAE, which drives the model toward predicting a constant. Kept so
