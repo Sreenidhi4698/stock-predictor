@@ -9,7 +9,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-sys.path.insert(0, r"D:\Workspace\Stock Predictor")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["MARKET_DB_URL"] = "sqlite:///:memory:"
 
 import sqlalchemy as sa

@@ -208,18 +208,26 @@ def _rank_moves(conn):
 
 # --- assembly ----------------------------------------------------------------
 
-def build(engine):
+def build(engine, include_holdings=False):
+    """Assemble the digest.
+
+    Holdings are left out unless asked for, so a caller that forgets to think
+    about privacy gets the public version.
+    """
     items = []
     with engine.connect() as conn:
         latest_bar = conn.execute(text("SELECT MAX(date) FROM daily_stock_data")).scalar()
-        held = conn.execute(text(
-            "SELECT COUNT(DISTINCT ticker) FROM portfolio_transactions")).scalar() or 0
+        held = None
+        if include_holdings:
+            held = int(conn.execute(text(
+                "SELECT COUNT(DISTINCT ticker) FROM portfolio_transactions")).scalar() or 0)
 
         items += _pipeline_health(conn)
         items += _new_resolutions(conn)
         items += _rank_moves(conn)
 
-    items += _holdings_alerts(engine, engine.connect())
+        if include_holdings:
+            items += _holdings_alerts(engine, conn)
 
     order = {"action": 0, "info": 1, "ok": 2}
     items.sort(key=lambda i: order.get(i["severity"], 3))
@@ -231,12 +239,14 @@ def build(engine):
         "needs_attention": len(actions),
         "items": items,
         "quiet": not actions,
-        "tracking_positions": int(held),
+        # None means "not shown to this caller", which is not the same as 0.
+        "tracking_positions": held,
     }
 
 
 if __name__ == "__main__":
-    d = build(get_engine())
+    # GitHub Actions logs are public now that the repository is.
+    d = build(get_engine(), include_holdings=not ex.LOGS_ARE_PUBLIC)
     print()
     print("=" * 64)
     print(f" TODAY — data to {d['as_of']}")

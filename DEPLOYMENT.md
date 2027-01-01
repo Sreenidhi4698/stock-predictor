@@ -5,16 +5,24 @@ Nothing runs on your PC. Three free services carry the whole system:
 | Part | Runs on | Free tier |
 |---|---|---|
 | Database | TiDB Cloud Starter | 5 GiB storage, 50M request units/month |
-| Nightly pipeline | GitHub Actions | 2,000 minutes/month on a private repo |
+| Nightly pipeline | GitHub Actions | free on a public repo; 2,000 minutes/month on a private one |
 | API | Vercel Functions | same project type as the UI |
 | UI | Vercel | already deployed |
 
-The pipeline is the only heavy part, and at ~20 minutes a weekday run it comes
-to roughly 440 minutes a month.
+The pipeline is the only heavy part. A weekday run takes 70 to 125 minutes, about
+2,000 a month, which is the whole private allowance. On 30 Dec 2026 it ran out,
+and GitHub refused to start the pipeline and the watchdog alike.
 
-> **Private repository.** `.env` is gitignored, but the backend repo should be
-> private regardless. The workflow reads the database URL from a GitHub secret,
-> never from a file in the tree.
+> **Public repository.** The backend repo is public for that reason. Three
+> things follow from it:
+>
+> - **Actions logs are public.** Nothing about holdings may be printed in a
+>   workflow. `exits.py` and `digest.py` withhold it when `GITHUB_ACTIONS` is set.
+> - **Schedules stop after 60 days without activity.** `track-record.yml` commits
+>   the scorecard every Sunday, which is useful history and also that activity.
+> - **Secrets live in GitHub and Vercel settings only,** never in the tree.
+>
+> The UI repo can stay private: it uses no Actions minutes.
 
 ---
 
@@ -225,12 +233,13 @@ The UI builds from `quant-frontend/`, which is its own git repository.
 
 ---
 
-## Writes and the write key
+## Holdings, trades and the write key
 
-Reading is open. Writing — recording a trade — requires the `WRITE_KEY` you set
-on the API, sent as an `X-Write-Key` header.
+Market data is open. Seeing your holdings and recording a trade both require the
+`WRITE_KEY` you set on the API, sent as an `X-Write-Key` header. `/api/today` is
+open but leaves out anything about holdings unless the key is sent.
 
-If `WRITE_KEY` is unset, writes are refused with 503 rather than left open.
+If `WRITE_KEY` is unset, both are refused with 503 rather than left open.
 Failing closed is the only safe default for a credential that might simply not
 have been configured yet.
 
@@ -240,8 +249,8 @@ and would be published to anyone who opens the site. Nor does a server-side
 proxy help: that would just be an unauthenticated write endpoint on a public
 URL — the same hole wearing a hat.
 
-Instead the trade form asks for it once and keeps it in that browser's
-`localStorage`. Enter it on each device you record trades from. "Forget the
+Instead the Portfolio page asks for it once and keeps it in that browser's
+`localStorage`. Enter it on each device you use. "Forget the
 write key on this device" clears it.
 
 CORS is not a substitute. `ALLOWED_ORIGINS` stops a *browser* on another site
@@ -280,8 +289,8 @@ Ordered by how often each is the cause.
 | Health says `database: false` | Wrong credentials, or the TiDB cluster is paused |
 | Console: "Mixed Content" | `NEXT_PUBLIC_API_BASE` is `http`; it must be `https` |
 | Console: CORS policy | `ALLOWED_ORIGINS` does not list the UI domain |
-| Recording a trade gives 503 | `WRITE_KEY` is not set on the API project |
-| Recording a trade gives 401 | The key in this browser does not match the server's |
+| Portfolio is locked with no key box (503) | `WRITE_KEY` is not set on the API project |
+| Portfolio rejects the key (401) | The key in this browser does not match the server's |
 | Data is days stale | Check the Actions tab — the nightly run failed or was skipped |
 | Deploy fails on function size | Something in the API import path pulled in a pipeline dependency |
 

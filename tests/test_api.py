@@ -71,8 +71,7 @@ r = client.get("/api/health")
 check("health 200", r.status_code == 200, f"db={r.json().get('database')}")
 check("health masks the password", ":***@" in r.json().get("database_url", "")
       or r.json().get("database_url", "").startswith("sqlite"))
-for ep in ("/api/rankings?horizon=30&limit=5", "/api/portfolio/positions",
-           "/api/portfolio/summary", "/api/scorecard"):
+for ep in ("/api/rankings?horizon=30&limit=5", "/api/scorecard"):
     r = client.get(ep)
     check(f"GET {ep.split('?')[0]}", r.status_code == 200, f"status={r.status_code}")
 
@@ -127,6 +126,64 @@ check("correct key -> write allowed and committed",
 with eng.connect() as c:
     n = c.execute(text("SELECT COUNT(*) FROM portfolio_transactions")).scalar()
 check("exactly one row written", n == 1, f"rows={n}")
+
+print("\n=== decile spread does not depend on row order ===")
+import pandas as pd
+# 497 names, so k = 49 falls inside the 50 tied at the top.
+g = pd.DataFrame({"predicted_return": [0.01] * 47 + [0.02] * 400 + [0.05] * 50,
+                  "realized_return": [i / 1000 for i in range(497)]})
+spreads = {round(main.plog._decile_spread(g.sample(frac=1, random_state=i)), 10)
+           for i in range(10)}
+check("same data, same spread", len(spreads) == 1, str(spreads))
+
+print("\n=== holdings are private ===")
+PRIVATE = ("/api/portfolio/positions", "/api/portfolio/summary",
+           "/api/portfolio/realised", "/api/portfolio/tax", "/api/exits/review")
+# One transaction for X.NS exists by now, so a leak would have something to show.
+for ep in PRIVATE:
+    bare = client.get(ep)
+    wrong = client.get(ep, headers={"X-Write-Key": "wrong"})
+    check(f"{ep} refuses without the key",
+          bare.status_code == 401 and wrong.status_code == 401
+          and "X.NS" not in bare.text + wrong.text,
+          f"none={bare.status_code} wrong={wrong.status_code}")
+    # 500 is the SQLite date-typing artifact described above; the gate let it by.
+    r = client.get(ep, headers={"X-Write-Key": "secret123"})
+    check(f"{ep} admits the key", r.status_code in (200, 500), f"status={r.status_code}")
+r = client.get(PRIVATE[0], headers={"X-Write-Key": "cl\u00e9".encode("utf-8")})
+check("non-ASCII key -> 401, not a crash", r.status_code == 401, f"status={r.status_code}")
+
+main.WRITE_KEY = ""
+check("no key configured -> reads locked too",
+      client.get(PRIVATE[0], headers={"X-Write-Key": ""}).status_code == 503)
+main.WRITE_KEY = "secret123"
+
+# Any route added under these prefixes later must be gated as well.
+gated = {r.path for r in main.app.routes
+         if any(d.call is main.require_write_key
+                for d in getattr(getattr(r, "dependant", None), "dependencies", []))}
+expected = {r.path for r in main.app.routes
+            if r.path.startswith(("/api/portfolio/", "/api/exits/"))
+            and r.path != "/api/portfolio/generate"}     # a suggestion, not holdings
+check("every holdings route is gated", expected and expected <= gated,
+      f"ungated={sorted(expected - gated)}")
+
+# /api/today is part public: record what the endpoint asks the digest for.
+asked = []
+main.dg.build = lambda engine, include_holdings=False: asked.append(include_holdings) or {}
+client.get("/api/today")
+client.get("/api/today", headers={"X-Write-Key": "wrong"})
+client.get("/api/today", headers={"X-Write-Key": "secret123"})
+check("today includes holdings only for the owner", asked == [False, False, True], str(asked))
+
+import contextlib, io
+import exits
+exits.check_positions = lambda engine: [{"ticker": "X.NS"}]
+exits.LOGS_ARE_PUBLIC = True
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    exits._print_check(None)
+check("public job log does not name holdings", "X.NS" not in out.getvalue())
 
 print("\nAPI TESTS PASSED" if ok else "\nAPI TESTS FAILED")
 sys.exit(0 if ok else 1)

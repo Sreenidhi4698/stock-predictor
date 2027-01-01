@@ -249,8 +249,14 @@ def _decile_spread(group):
     if len(group) < MIN_NAMES_FOR_CROSS_SECTION:
         return np.nan
     k = max(1, len(group) // 10)
-    s = group.sort_values("predicted_return")
-    return s["realized_return"].tail(k).mean() - s["realized_return"].head(k).mean()
+    # Predicted returns are decile means, so about fifty names tie at each end.
+    # Taking exactly k by sort order picked among them arbitrarily, and the same
+    # data scored anywhere from 0.009 to 0.018. Include every name tied with the
+    # k-th instead, so the answer depends only on the data.
+    pred = group["predicted_return"]
+    top = group["realized_return"][pred >= pred.nlargest(k).iloc[-1]]
+    bottom = group["realized_return"][pred <= pred.nsmallest(k).iloc[-1]]
+    return top.mean() - bottom.mean()
 
 
 def scorecard(engine, ticker=None, since=None):

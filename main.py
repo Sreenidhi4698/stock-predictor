@@ -51,8 +51,9 @@ def _records(df: pd.DataFrame):
 
 
 
-# --- WRITE PROTECTION ---
-# Reads are open; anything that changes data is not. Once this API lives on a
+# --- KEY PROTECTION ---
+# Market data is open. Two things are not: anything that changes data, and
+# anything that says what the owner holds. Once this API lives on a
 # permanent public URL rather than a tunnel that rotates and goes dark, the URL
 # stops being a secret, and /api/portfolio/transaction writes to the one table
 # in the system that cannot be rebuilt from public sources.
@@ -60,7 +61,7 @@ def _records(df: pd.DataFrame):
 # CORS does not help here: it is a browser policy, so it stops a page on
 # another site calling this API and stops nothing else.
 #
-# If WRITE_KEY is unset, writes are refused outright rather than left open.
+# If WRITE_KEY is unset, both are refused outright rather than left open.
 # Failing closed is the only safe default for a credential that might simply
 # not have been configured yet.
 WRITE_KEY = os.environ.get("WRITE_KEY", "")
@@ -70,13 +71,20 @@ def require_write_key(x_write_key: str = Header(default="")):
     if not WRITE_KEY:
         raise HTTPException(
             status_code=503,
-            detail="Writes are disabled: WRITE_KEY is not configured on the server.")
-    # compare_digest rather than ==, so a wrong key cannot be discovered one
-    # character at a time from response timing.
-    import hmac
-    if not hmac.compare_digest(x_write_key, WRITE_KEY):
+            detail="Locked: WRITE_KEY is not configured on the server.")
+    if not has_owner_key(x_write_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Write-Key.")
     return True
+
+
+def has_owner_key(x_write_key: str = Header(default="")) -> bool:
+    """Whether the caller holds the key, for endpoints that are only part private."""
+    # compare_digest rather than ==, so a wrong key cannot be discovered one
+    # character at a time from response timing. Compared as bytes because the
+    # str form raises on non-ASCII input, which a caller controls.
+    import hmac
+    return bool(WRITE_KEY) and hmac.compare_digest(
+        x_write_key.encode("utf-8"), WRITE_KEY.encode("utf-8"))
 
 
 # --- DYNAMIC MASTER DIRECTORY FETCHER ---
@@ -400,8 +408,11 @@ async def get_ticker_prediction_history(ticker: str, limit: int = 50):
 # --- PORTFOLIO: POSITIONS, P&L AND TAX LOTS ---
 # Transactions are the only stored truth; everything below is derived by
 # replaying them FIFO, so a bug fixed here retroactively corrects all history.
+#
+# Every endpoint here needs the key. They were readable by anyone with the URL,
+# and the repository that documents those URLs is now public.
 
-@app.get("/api/portfolio/positions")
+@app.get("/api/portfolio/positions", dependencies=[Depends(require_write_key)])
 async def get_portfolio_positions():
     """Open positions with cost basis, unrealised P&L and LTCG timing."""
     try:
@@ -411,7 +422,7 @@ async def get_portfolio_positions():
         raise HTTPException(status_code=500, detail="Failed to load positions.")
 
 
-@app.get("/api/portfolio/summary")
+@app.get("/api/portfolio/summary", dependencies=[Depends(require_write_key)])
 async def get_portfolio_summary():
     try:
         return pf.portfolio_summary(get_engine())
@@ -420,7 +431,7 @@ async def get_portfolio_summary():
         raise HTTPException(status_code=500, detail="Failed to summarise portfolio.")
 
 
-@app.get("/api/portfolio/realised")
+@app.get("/api/portfolio/realised", dependencies=[Depends(require_write_key)])
 async def get_portfolio_realised(fy: int = None):
     """Realised gains, optionally for one Indian financial year (Apr-Mar)."""
     try:
@@ -437,7 +448,7 @@ async def get_portfolio_realised(fy: int = None):
         raise HTTPException(status_code=500, detail="Failed to load realised gains.")
 
 
-@app.get("/api/portfolio/tax")
+@app.get("/api/portfolio/tax", dependencies=[Depends(require_write_key)])
 async def get_portfolio_tax(fy: int = None):
     try:
         return pf.tax_summary(get_engine(), fy)
@@ -573,7 +584,7 @@ async def get_fundamentals(ticker: str):
 # mean return, because the sample is a strong bull market. What the policy does
 # give is a better median, a better win rate, and capped tail losses.
 
-@app.get("/api/exits/review")
+@app.get("/api/exits/review", dependencies=[Depends(require_write_key)])
 async def get_exit_review():
     """Every open position against the exit policy, today."""
     try:
@@ -686,9 +697,10 @@ async def health():
 # ignore it. This speaks only when something actually changed.
 
 @app.get("/api/today")
-async def get_today():
+async def get_today(owner: bool = Depends(has_owner_key)):
+    # Open to anyone, but the items about holdings are only built for the owner.
     try:
-        return dg.build(get_engine())
+        return dg.build(get_engine(), include_holdings=owner)
     except Exception as e:
         print(f"Digest error: {e}")
         raise HTTPException(status_code=500, detail="Failed to build digest.")

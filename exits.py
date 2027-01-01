@@ -366,8 +366,16 @@ def report(res, max_hold):
     print("=" * 72)
 
 
+# The repository is public, so its Actions logs and log artifacts are too.
+# Nothing about what is held may be printed there, including how many.
+LOGS_ARE_PUBLIC = os.environ.get("GITHUB_ACTIONS") == "true"
+
+
 def _print_check(engine):
     rows = check_positions(engine)
+    if LOGS_ARE_PUBLIC:
+        print("Exit review ran. Results are withheld: this log is public.")
+        return
     if not rows:
         print("No open positions. Record one with portfolio.py --buy.")
         return
