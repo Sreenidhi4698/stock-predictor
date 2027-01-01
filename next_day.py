@@ -247,7 +247,7 @@ def make_forecasts(engine, now=None):
               f"Writing nothing: it would not be a forecast.")
         return 0
 
-    created = datetime.now()
+    created = datetime.now(timezone.utc).replace(tzinfo=None)   # as on the runner
     rows = [{"ticker": r.ticker, "as_of": as_of, "base": float(r.close),
              "low": float(r.low_ret), "high": float(r.high_ret),
              "nlow": float(r.naive_low), "nhigh": float(r.naive_high),
