@@ -47,6 +47,13 @@ jobs:
           PYTHONUTF8: "1"
         run: python tests/test_sql_injection.py
 
+      # Prices on two scales, or a forecast that has seen its own answer, both
+      # produce numbers that look fine. These are the checks that would notice.
+      - name: Next-day ranges and split handling
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_next_day.py
+
       # A health check that cannot fail is worse than none, so the scenarios
       # it must catch are asserted rather than assumed.
       - name: Watchdog fires on every failure it exists for

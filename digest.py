@@ -132,6 +132,24 @@ def _new_resolutions(conn):
     return items
 
 
+def _range_result(conn):
+    """How the newest graded next-day ranges did against their 90% goal."""
+    row = conn.execute(text("""
+        SELECT target_date, COUNT(*) n, AVG(inside) cov FROM next_day_forecasts
+         WHERE target_date = (SELECT MAX(target_date) FROM next_day_forecasts)
+         GROUP BY target_date""")).mappings().fetchone()
+    if not row:
+        return []
+    cov = float(row["cov"])
+    return [_item(
+        "scorecard", "info", f"{cov:.0%} of prices landed in their predicted range",
+        f"{row['n']} stocks graded against the {row['target_date']:%d %b} close. "
+        + ("The goal is 90%." if cov >= 0.8 else
+           "The goal is 90%. A day this far below it means the whole market "
+           "moved more than usual."),
+        href="/")]
+
+
 def _holdings_alerts(engine, conn):
     """Exit rules and broken theses on what you actually own."""
     items = []
@@ -223,6 +241,7 @@ def build(engine, include_holdings=False):
                 "SELECT COUNT(DISTINCT ticker) FROM portfolio_transactions")).scalar() or 0)
 
         items += _pipeline_health(conn)
+        items += _range_result(conn)
         items += _new_resolutions(conn)
         items += _rank_moves(conn)
 

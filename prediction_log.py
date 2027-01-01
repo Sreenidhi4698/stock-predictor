@@ -186,7 +186,13 @@ def resolve_pending(engine):
             if not np.isfinite(exit_price) or exit_price <= 0:
                 continue
 
-            realized = exit_price / float(row.price_at_prediction) - 1.0
+            # Measured between two bars of today's history, not against the
+            # price stored with the call. After a split the stored one is on
+            # the old scale and a flat stock would score as a 50% loss.
+            entry_price = float(closes[i])
+            if not np.isfinite(entry_price) or entry_price <= 0:
+                continue
+            realized = exit_price / entry_price - 1.0
             updates.append({
                 "id": int(row.id),
                 "resolved_on": pd.Timestamp(dates[j]).date(),

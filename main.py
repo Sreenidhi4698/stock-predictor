@@ -13,6 +13,7 @@ import thesis as th
 import news_feeds as nf
 import digest as dg
 import signals as sig
+import next_day as nd
 
 from db import get_engine, safe_url  # connection resolved in one place
 
@@ -576,6 +577,27 @@ async def get_fundamentals(ticker: str):
     except Exception as e:
         print(f"Fundamentals error for {ticker}: {e}")
         raise HTTPException(status_code=500, detail="Failed to load fundamentals.")
+
+
+# --- TOMORROW'S RANGE ---
+# A range meant to hold the next close 90% of the time, with its live record.
+
+@app.get("/api/next-day")
+async def get_next_day_scorecard():
+    try:
+        return nd.scorecard(get_engine())
+    except Exception as e:
+        print(f"Next-day scorecard error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to load the range record.")
+
+
+@app.get("/api/next-day/{ticker}")
+async def get_next_day(ticker: str):
+    try:
+        return nd.for_ticker(get_engine(), ticker.upper())
+    except Exception as e:
+        print(f"Next-day error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to load the range.")
 
 
 # --- EXITS: WHEN TO SELL ---

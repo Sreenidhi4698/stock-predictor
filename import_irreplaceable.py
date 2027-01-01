@@ -165,12 +165,13 @@ if __name__ == "__main__":
 
     if args.create_schema and not args.dry_run:
         # A fresh database has no tables and this script only inserts. The
-        # three owning modules already hold their own DDL, so ask them
+        # owning modules already hold their own DDL, so ask them
         # rather than keeping a second copy here that can drift.
         import portfolio
         import prediction_log
+        import next_day
         import thesis
-        for mod in (prediction_log, portfolio, thesis):
+        for mod in (prediction_log, next_day, portfolio, thesis):
             mod.ensure_schema(get_engine())
         print("  Created the target tables.")
 

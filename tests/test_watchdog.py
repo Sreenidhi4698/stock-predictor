@@ -6,7 +6,7 @@ The watchdog must report the healthy one clean and fail every other.
 """
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -35,7 +35,7 @@ ALL_STAGES = ["ingest", "repair", "features", "verify", "universe", "fundament",
 
 
 def build(bar_date, stages, statuses=None, total_secs=5000,
-          newest_call=None, calls=1000):
+          newest_call=None, calls=1000, newest_range=TODAY, running=None):
     """A throwaway database in a particular state of health."""
     eng = sa.create_engine("sqlite://")
     statuses = statuses or ["ok"] * len(stages)
@@ -46,6 +46,15 @@ def build(bar_date, stages, statuses=None, total_secs=5000,
                        " duration_s REAL, status TEXT)"))
         c.execute(text("CREATE TABLE prediction_log (id INTEGER PRIMARY KEY,"
                        " made_on DATE, resolved_on DATE)"))
+        c.execute(text("CREATE TABLE next_day_forecasts (as_of DATE)"))
+        if newest_range:
+            c.execute(text("INSERT INTO next_day_forecasts VALUES (:d)"),
+                      {"d": newest_range.isoformat()})
+        # A second, newer run that has recorded only its first stages.
+        for st in running or []:
+            c.execute(text("INSERT INTO pipeline_runs (run_id, stage, started_at,"
+                           " duration_s, status) VALUES ('r2',:s,:t,60,'ok')"),
+                      {"s": st, "t": str(datetime.now() - timedelta(minutes=50))[:19]})
         if bar_date:
             c.execute(text("INSERT INTO daily_stock_data VALUES (:d,'X.NS')"),
                       {"d": bar_date.isoformat()})
@@ -53,7 +62,7 @@ def build(bar_date, stages, statuses=None, total_secs=5000,
         for i, (st, status) in enumerate(zip(stages, statuses)):
             c.execute(text("INSERT INTO pipeline_runs (run_id, stage, started_at,"
                            " duration_s, status) VALUES ('r1',:s,:t,:d,:st)"),
-                      {"s": st, "t": f"{TODAY} 09:00:00", "d": per, "st": status})
+                      {"s": st, "t": f"{TODAY - timedelta(days=1)} 09:00:00", "d": per, "st": status})
         if newest_call:
             for i in range(calls):
                 c.execute(text("INSERT INTO prediction_log (made_on, resolved_on)"
@@ -101,6 +110,18 @@ ok &= run("a stage failed outright",
 
 ok &= run("predictions stopped being logged",
           build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY - timedelta(days=9)), True)
+
+ok &= run("checked while tonight's run is going",
+          build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY,
+                running=["ingest", "repair"]), False)
+
+ok &= run("the run before the current one was killed",
+          build(weekdays_ago(0), ["ingest"], newest_call=TODAY,
+                running=["ingest", "repair"]), True)
+
+ok &= run("next-day ranges quietly stopped",
+          build(weekdays_ago(0), ALL_STAGES, newest_call=TODAY,
+                newest_range=weekdays_ago(6)), True)
 
 ok &= run("database empty / wiped",
           build(None, ALL_STAGES, newest_call=TODAY), True)

@@ -193,12 +193,80 @@ _RANGE_FOR_GAP = [(20, "1mo"), (80, "3mo"), (300, "1y"), (700, "2y")]
 PRICE_OVERLAP_DAYS = 7
 
 
-def last_stored_bar(engine, ticker):
-    """Most recent date held for this ticker, or None if it has no history."""
+# A stored close this far from Yahoo's for the same day means Yahoo has put the
+# whole history on a new scale, which is what it does after a split or bonus.
+RESTATED_TOLERANCE = 0.01
+
+# One-day moves beyond this are checked against NSE before being believed.
+SUSPECT_MOVE = 0.20
+
+PRICE_COLS = ['open', 'high', 'low', 'close']
+
+
+def recent_closes(engine, ticker, n=30):
+    """The last n stored closes, newest first, as {date: close}."""
     with engine.connect() as conn:
-        return conn.execute(
-            text("SELECT MAX(date) FROM daily_stock_data WHERE ticker = :t"),
-            {"t": ticker}).scalar()
+        rows = conn.execute(
+            text("SELECT date, close FROM daily_stock_data WHERE ticker = :t "
+                 "ORDER BY date DESC LIMIT :n"), {"t": ticker, "n": n}).fetchall()
+    return {r[0]: float(r[1]) for r in rows}
+
+
+def history_was_restated(stored, df):
+    """Has Yahoo rescaled this ticker's past since we stored it?
+
+    Looks at the oldest day both sides have. A restatement rewrites everything
+    before the ex-date, so that day must disagree; a correction to one recent
+    bar leaves it alone.
+    """
+    fetched = dict(zip(df['date'], df['close']))
+    common = [d for d in stored if d.strftime('%Y-%m-%d') in fetched]
+    if not common:
+        return False
+    oldest = min(common)
+    ratio = stored[oldest] / float(fetched[oldest.strftime('%Y-%m-%d')])
+    return abs(ratio - 1) > RESTATED_TOLERANCE
+
+
+_NSE_DAYS = {}
+
+
+def nse_day_return(ticker, day):
+    """The exchange's own close-to-close return for one day, or None."""
+    import bhavcopy
+    if day not in _NSE_DAYS:
+        frame, _ = bhavcopy.fetch_day(bhavcopy._session(),
+                                      datetime.strptime(day, '%Y-%m-%d').date())
+        _NSE_DAYS[day] = None if frame is None else frame.set_index('symbol')
+    frame = _NSE_DAYS[day]
+    symbol = ticker.removesuffix('.NS')
+    if frame is None or symbol not in frame.index:
+        return None
+    row = frame.loc[symbol]
+    if not row['prev_close'] or not row['close_price']:
+        return None
+    return float(row['close_price']) / float(row['prev_close']) - 1
+
+
+def repair_partial_adjustment(df, ticker, lookup=nse_day_return):
+    """Remove jumps that are in Yahoo's history but never happened.
+
+    Yahoo sometimes applies a split only back to an arbitrary date, leaving a
+    false crash there (TRENT, 1 Jan 2026: -33% on a day it barely moved). When
+    NSE shows a much smaller move that day, scale everything earlier to match.
+    Real crashes agree with NSE and are left exactly as they are.
+    """
+    df = df.sort_values('date').reset_index(drop=True)
+    moves = df['close'].astype(float).pct_change()
+    for i in moves.index[moves.abs() > SUSPECT_MOVE]:
+        true = lookup(ticker, df.loc[i, 'date'])
+        if true is None or abs(true) >= abs(moves[i]) or abs(true - moves[i]) < 0.05:
+            continue
+        factor = (1 + moves[i]) / (1 + true)
+        df.loc[:i - 1, PRICE_COLS] = df.loc[:i - 1, PRICE_COLS].astype(float) * factor
+        print(f"   false {moves[i]:+.0%} jump on {df.loc[i, 'date']} removed "
+              f"(NSE: {true:+.1%}).")
+    return df
 
 
 def _range_for(last_bar):
@@ -212,6 +280,44 @@ def _range_for(last_bar):
     return "5y"
 
 
+def rescale_older_rows(conn, ticker, df):
+    """Put rows older than the fetched window on the same scale as it.
+
+    Yahoo's "5y" starts five years before today, so a ticker followed for longer
+    has older rows a replacement would not reach. Left alone they would sit on
+    the old scale and move the false crash to the start of the window.
+    """
+    first = df.sort_values('date').iloc[0]
+    held = conn.execute(text("SELECT close FROM daily_stock_data "
+                             "WHERE ticker = :t AND date = :d"),
+                        {"t": ticker, "d": first['date']}).scalar()
+    if not held:
+        return
+    factor = float(first['close']) / float(held)
+    if abs(factor - 1) > RESTATED_TOLERANCE:
+        conn.execute(text("UPDATE daily_stock_data SET open = open * :f, high = high * :f, "
+                          "low = low * :f, close = close * :f "
+                          "WHERE ticker = :t AND date < :d"),
+                     {"f": factor, "t": ticker, "d": first['date']})
+
+
+def fetch_bars(ticker, rng):
+    """Settled daily bars from Yahoo, or None if it has nothing."""
+    url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}"
+    params = {'range': rng, 'interval': '1d', 'includePrePost': 'false', 'events': 'div,splits'}
+    response = requests.get(url, params=params, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+    if response.status_code != 200:
+        return None
+    chart_result = response.json()['chart']['result'][0]
+    quote = chart_result['indicators']['quote'][0]
+    df = pd.DataFrame({'timestamp': chart_result['timestamp'],
+                       **{c: quote[c] for c in PRICE_COLS + ['volume']}})
+    df['date'] = pd.to_datetime(df['timestamp'], unit='s').dt.strftime('%Y-%m-%d')
+    df['ticker'] = ticker
+    df.dropna(subset=['open', 'close', 'volume'], inplace=True)
+    return drop_unsettled_session(df)
+
+
 def ingest_prices(ticker, engine, full=False):
     """Fetch prices and store the rows that are actually new.
 
@@ -220,37 +326,35 @@ def ingest_prices(ticker, engine, full=False):
     invisible; against a metered one it is roughly 1.25M row-writes a night for
     nothing. Now the window is sized to the gap since the last stored bar, and
     only that gap plus a short overlap is written.
+
+    The exception is a split. Yahoo then rescales the ticker's entire past, and
+    writing only the last week would leave a false crash where the old scale
+    meets the new one. That happened to TECHM, CHOICEIN and BOSCHLTD between
+    Nov and Dec 2026. So the stored closes are compared with the fetched ones,
+    and a disagreement replaces the whole history.
     """
-    last_bar = None if full else last_stored_bar(engine, ticker)
+    stored = {} if full else recent_closes(engine, ticker)
+    last_bar = max(stored) if stored else None
     rng = "5y" if full else _range_for(last_bar)
     if last_bar is None:
         print(f"📈 Fetching full {rng} price history for {ticker}...")
     else:
         print(f"📈 Syncing {ticker} from {last_bar} (range={rng})...")
-    url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}"
-    params = {'range': rng, 'interval': '1d', 'includePrePost': 'false', 'events': 'div,splits'}
-    headers = {'User-Agent': 'Mozilla/5.0'}
-    
     try:
-        response = requests.get(url, params=params, headers=headers, timeout=15)
-        if response.status_code != 200: return
-        
-        chart_result = response.json()['chart']['result'][0]
-        df = pd.DataFrame({
-            'timestamp': chart_result['timestamp'],
-            'open': chart_result['indicators']['quote'][0]['open'],
-            'high': chart_result['indicators']['quote'][0]['high'],
-            'low': chart_result['indicators']['quote'][0]['low'],
-            'close': chart_result['indicators']['quote'][0]['close'],
-            'volume': chart_result['indicators']['quote'][0]['volume']
-        })
-        
-        df['date'] = pd.to_datetime(df['timestamp'], unit='s').dt.strftime('%Y-%m-%d')
-        df['ticker'] = ticker
-        df.dropna(subset=['open', 'close', 'volume'], inplace=True)
-        df = drop_unsettled_session(df)
-        if df.empty:
+        df = fetch_bars(ticker, rng)
+        if df is None or df.empty:
             return
+
+        replace_history = last_bar is None
+        if stored and history_was_restated(stored, df):
+            print(f"   {ticker}: Yahoo rescaled its past prices (split or bonus). "
+                  f"Replacing the full history.")
+            df = fetch_bars(ticker, "5y")
+            if df is None or df.empty:
+                return
+            replace_history, last_bar = True, None
+        if replace_history:
+            df = repair_partial_adjustment(df, ticker)
 
         # Keep only what can actually have changed: anything after the last
         # stored bar, less a few days of overlap so restatements still land.
@@ -269,7 +373,15 @@ def ingest_prices(ticker, engine, full=False):
         """)
         
         with engine.begin() as conn:
+            if replace_history:
+                rescale_older_rows(conn, ticker, df)
             conn.execute(upsert_query, df[['date', 'ticker', 'open', 'high', 'low', 'close', 'volume']].to_dict(orient='records'))
+            if full or (replace_history and stored):
+                # Averages computed on the old scale are wrong too. features.py
+                # treats a ticker with no nifty_close as never processed and
+                # recomputes all of it.
+                conn.execute(text("UPDATE daily_stock_data SET nifty_close = NULL "
+                                  "WHERE ticker = :t"), {"t": ticker})
     except Exception as e:
         print(f"❌ Price ingestion failed for {ticker}: {e}")
 

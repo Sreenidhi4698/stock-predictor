@@ -137,21 +137,20 @@ In **Settings → Secrets and variables → Actions**, add:
 |---|---|
 | `MARKET_DB_URL` | the TiDB URL above |
 
-The schedule is `0 3 * * 1-5` — 03:00 UTC, which is 08:30 IST, weekdays only.
+The run must start after the NSE close settles (16:00 IST) and finish before the
+next close (15:30 IST), because that close is what the next-day ranges predict.
+GitHub starts scheduled jobs 6–7 hours late on a normal day, so the workflow has
+six start times on weekdays and `run_due.py` lets one through. Seeing several
+short runs a day in the Actions tab is normal.
 
-> **Do not "improve" that time without re-testing it.** At roughly 02:00 IST
-> Yahoo returns the previous NSE session with real volume but a `NULL` close,
-> during a settlement pass near the US session boundary. 08:30 IST sits past
-> it. This was measured, not guessed.
-
-Scheduled runs on GitHub are best-effort and can be delayed when the platform
-is busy. That does not matter here: the signal is 12-month momentum over a 7–30
-day horizon, so a bar arriving an hour late changes nothing.
+> **Read `run_due.py` before changing the times.** Runs that start after about
+> 17:40 UTC find the day's closing prices blank at Yahoo. This was measured, not
+> guessed.
 
 **First run.** Trigger it by hand from the Actions tab (`Run workflow`). The
 cold start backfills five years of prices and the full bhavcopy history, which
 takes far longer than a nightly run — the timeout is set to 180 minutes for
-this reason. Later runs settle at ~20 minutes.
+this reason. Later runs take 70–125 minutes.
 
 Each run writes a stage-by-stage timing table to the run summary and uploads
 `logs/` as an artifact kept for 14 days.

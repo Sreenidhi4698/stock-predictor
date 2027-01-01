@@ -12,9 +12,8 @@ name: Watchdog
 # and no credential beyond the database secret that already exists.
 on:
   schedule:
-    # 07:00 UTC = 12:30 IST, about four hours after the nightly job starts at
-    # 03:00 UTC. Long enough that a healthy run has finished (they take 70-120
-    # minutes) and early enough to be useful the same day.
+    # Any time will do: GitHub starts this hours late too, so it can land in the
+    # middle of a nightly run. watchdog.py judges the previous run when it does.
     - cron: "0 7 * * *"
   workflow_dispatch:
 

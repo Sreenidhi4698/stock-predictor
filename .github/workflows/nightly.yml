@@ -1,17 +1,16 @@
 name: Nightly pipeline
 
-# 03:00 UTC is 08:30 IST, the time the Windows scheduled task used. That time
-# was chosen empirically and should not be "improved" without re-testing: at
-# ~02:00 IST Yahoo returns the previous NSE session with real volume but a NULL
-# close, during a settlement pass around the US session boundary. 08:30 IST
-# sits safely past it.
+# The run has to start after the NSE close has settled (10:30 UTC) and finish
+# before the next one, or there is nothing left to forecast. GitHub starts
+# scheduled jobs hours late (6-7 was normal in December 2026, 19 the worst), so
+# no single time is safe. These are all chances to start; run_due.py lets one
+# of them through and the others exit in under a minute. See run_due.py for the
+# measurements before changing any of this.
 #
-# GitHub's scheduled runs are best-effort and can be delayed under load, which
-# is fine here — the signal is 12-month momentum over a 7-30 day horizon, so a
-# bar arriving an hour late changes nothing.
+# Minute 47, because the top of the hour is when GitHub is busiest.
 on:
   schedule:
-    - cron: "0 3 * * 1-5"      # weekdays only; NSE is shut at the weekend
+    - cron: "47 3-13/2 * * 1-5"   # weekdays only; NSE is shut at the weekend
   workflow_dispatch:
     inputs:
       only:
@@ -33,7 +32,7 @@ jobs:
   pipeline:
     runs-on: ubuntu-latest
     # The first run is a cold start: five years of prices for ~500 tickers plus
-    # the full bhavcopy backfill. Later runs are ~20 minutes.
+    # the full bhavcopy backfill. Later runs take 70-125 minutes.
     timeout-minutes: 180
 
     steps:
@@ -44,7 +43,20 @@ jobs:
           python-version: "3.13"
           cache: pip
 
+      - name: Is a run due?
+        id: due
+        env:
+          MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+          PYTHONUTF8: "1"
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          pip install -q -r requirements.txt
+          python run_due.py >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
+        if: steps.due.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           # CPU-only torch: the default wheel pulls in CUDA and is several GB
@@ -54,12 +66,14 @@ jobs:
 
       # FinBERT is ~400MB. Cached so it is downloaded once, not nightly.
       - name: Cache FinBERT weights
+        if: steps.due.outputs.run == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
           key: finbert-${{ runner.os }}-v1
 
       - name: Check the database is reachable
+        if: steps.due.outputs.run == 'true'
         env:
           MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
         run: |
@@ -72,6 +86,7 @@ jobs:
           "
 
       - name: Run pipeline
+        if: steps.due.outputs.run == 'true'
         env:
           MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
           PYTHONUTF8: "1"
@@ -84,7 +99,7 @@ jobs:
       # Logs are the first thing wanted when a run fails, and the runner is
       # discarded immediately afterwards.
       - name: Upload logs
-        if: always()
+        if: always() && steps.due.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pipeline-logs-${{ github.run_number }}
@@ -93,7 +108,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Summary
-        if: always()
+        if: always() && steps.due.outputs.run == 'true'
         env:
           MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
         run: |

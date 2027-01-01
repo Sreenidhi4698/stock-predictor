@@ -49,6 +49,10 @@ FINAL_STAGE = "digest"
 # resolution has stalled even though runs appear to succeed.
 MAX_DAYS_WITHOUT_NEW_PREDICTIONS = 5
 
+# Next-day ranges are refused, without failing the run, when their answer is
+# already public. That is right once and a fault if it keeps happening.
+MAX_WEEKDAYS_WITHOUT_RANGES = 4
+
 
 def as_date(value):
     """Coerce whatever the driver returned into a date.
@@ -63,6 +67,12 @@ def as_date(value):
     if isinstance(value, datetime):
         return value.date()
     return datetime.fromisoformat(str(value)[:19]).date()
+
+
+def still_running(started):
+    """Could a run that started then still be going? Both clocks are UTC."""
+    started = datetime.fromisoformat(str(started)[:19])
+    return datetime.now() - started < timedelta(minutes=JOB_TIMEOUT_MIN)
 
 
 def weekdays_between(start, end):
@@ -101,16 +111,26 @@ def check(engine, rep):
     with engine.connect() as c:
         latest_bar = as_date(c.execute(
             text("SELECT MAX(date) FROM daily_stock_data")).scalar())
-        run = c.execute(text("""
+        runs = c.execute(text("""
             SELECT run_id, MIN(started_at), MAX(finished_at),
                    SUM(duration_s), COUNT(*), SUM(status <> 'ok')
               FROM pipeline_runs
-             GROUP BY run_id ORDER BY MIN(started_at) DESC LIMIT 1""")).fetchone()
-        stages = []
-        if run:
-            stages = [r[0] for r in c.execute(
+             GROUP BY run_id ORDER BY MIN(started_at) DESC LIMIT 2""")).fetchall()
+
+        def stages_of(r):
+            return [s[0] for s in c.execute(
                 text("SELECT stage FROM pipeline_runs WHERE run_id = :r ORDER BY id"),
-                {"r": run[0]})]
+                {"r": r[0]})] if r else []
+
+        run = runs[0] if runs else None
+        stages = stages_of(run)
+        if (len(runs) == 2 and FINAL_STAGE not in stages and not run[5]
+                and still_running(run[1])):
+            rep.ok("a run is in progress", f"started {run[1]}; judging the one before")
+            run = runs[1]
+            stages = stages_of(run)
+        newest_range = as_date(c.execute(
+            text("SELECT MAX(as_of) FROM next_day_forecasts")).scalar())
         newest_call, total_calls, scored = c.execute(text("""
             SELECT MAX(made_on), COUNT(*), SUM(resolved_on IS NOT NULL)
               FROM prediction_log""")).fetchone()
@@ -167,6 +187,18 @@ def check(engine, rep):
             rep.fail("predictions have stopped", detail)
         else:
             rep.ok("predictions are being logged", detail)
+
+
+    # 6. And next-day ranges?
+    if newest_range is None:
+        rep.warn("next-day ranges", "none issued yet")
+    else:
+        behind = weekdays_between(newest_range, today)
+        detail = f"newest from the {newest_range} close, {behind} weekday(s) behind"
+        if behind > MAX_WEEKDAYS_WITHOUT_RANGES:
+            rep.fail("next-day ranges have stopped", detail)
+        else:
+            rep.ok("next-day ranges are being issued", detail)
 
 
 def main():
