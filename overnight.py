@@ -39,6 +39,7 @@ CLI
 """
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, time, timedelta, timezone
 
@@ -48,6 +49,7 @@ import requests
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import SQLAlchemyError
 
+import news_feeds as nf
 import next_day as nd
 from db import get_engine
 
@@ -64,7 +66,8 @@ TRAIN = 500               # sessions the market regression learns from
 WARMUP = 150              # fewest it will work with
 BETA_DAYS = 250
 CLEAR = 0.004             # an expected move this big is a clear lean...
-SLIGHT = 0.001            # ...and below this it is no lean at all
+SLIGHT = 0.002            # ...and below this it is none: the usual daily drift alone
+                          # can reach 0.1%, and that is not news
 LOAD_DAYS = 1500
 
 US_CLOSED = time(21, 10)        # UTC; 16:00 New York, in winter, plus a margin
@@ -76,8 +79,8 @@ BACKTEST = {"measured_on": "2027-01-02", "days": 570, "coverage": 0.8999,
             "half_width": 0.0344, "evening_half_width": 0.0351, "worst_day": 0.2181,
             "direction": {"all": {"n": 270325, "right": 0.549},
                           "clear": {"n": 50761, "right": 0.628},
-                          "slight": {"n": 118428, "right": 0.537},
-                          "none": {"n": 101136, "right": 0.523}}}
+                          "slight": {"n": 59765, "right": 0.542},
+                          "none": {"n": 159799, "right": 0.526}}}
 
 # Shown on the home page: large, widely known companies.
 FAMILIAR = ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "SBIN.NS",
@@ -430,20 +433,31 @@ def for_ticker(engine, ticker, as_of, base_close):
             "drivers": drivers, "usual": usual, "made_at": str(market["created_at"])}
 
 
+# A search feed is mostly price widgets and "get rich" articles. For the few
+# headlines shown as background to a forecast, keep to known newsrooms.
+NEWSROOMS = re.compile(
+    r"reuters|bloomberg|cnbc|bbc|financial times|wall street journal|associated press|ap news"
+    r"|guardian|new york times|cnn|al jazeera|marketwatch|barron|economic times|times of india"
+    r"|moneycontrol|mint|business standard|business ?line|financial express|ndtv|the hindu"
+    r"|indian express|hindustan times|business today|india today|economist", re.I)
+
+
 def headlines(engine, group, since, until, n=3):
-    """World news from the hours the move happened in. Newest first and not
-    chosen to agree with the move: picking the ones that fit would be a story."""
+    """World news from the hours the move happened in. Chosen by newsroom and
+    time, never by whether they agree with the move: that would be a story."""
     rows = []
-    for i, topic in enumerate(TOPICS[group]):
+    for topic in TOPICS[group]:
         rows += _read(engine, "SELECT title, publisher, url, published_at FROM macro_news "
                               "WHERE topic = :t AND published_at BETWEEN :a AND :b "
-                              "ORDER BY published_at DESC LIMIT 2",
+                              "ORDER BY published_at DESC LIMIT 40",
                       {"t": topic, "a": since, "b": until})
     seen, out = set(), []
     for r in sorted(rows, key=lambda r: str(r["published_at"]), reverse=True):
-        if r["title"] not in seen:
-            seen.add(r["title"])
-            out.append({**r, "published_at": str(r["published_at"])})
+        who = r["publisher"] or ""
+        title = r["title"].removesuffix(f" - {who}").strip()
+        if NEWSROOMS.search(who) and not nf.NOISE.search(title) and title not in seen:
+            seen.add(title)
+            out.append({**r, "title": title, "published_at": str(r["published_at"])})
     return out[:n]
 
 

@@ -146,6 +146,18 @@ with eng.begin() as c:       # make the next close a small, known move
     c.execute(sa.text("UPDATE daily_stock_data SET close = 1.01 * (SELECT p.close FROM daily_stock_data p "
                       "WHERE p.ticker = daily_stock_data.ticker AND p.date LIKE :a) WHERE date = :d"),
               {"a": f"{AS_OF}%", "d": str(target.date())})
+with eng.begin() as c:
+    for i, (title, who) in enumerate([
+            ("Fed holds rates as Wall Street slips - Reuters", "Reuters"),
+            ("Fed holds rates as Wall Street slips - Reuters", "Reuters"),
+            ("This ETF could make you a millionaire - The Motley Fool", "The Motley Fool"),
+            ("XYZ share price today live - Mint", "Mint")]):
+        c.execute(sa.text("INSERT INTO macro_news VALUES (:g, :t, :w, :u, :p)"),
+                  {"g": on.TOPICS["us"][0], "t": title, "w": who, "u": str(i),
+                   "p": str(start - pd.Timedelta(hours=1))})
+h = on.headlines(eng, "us", start - pd.Timedelta(hours=5), start)
+check("only newsroom headlines are shown, once, without the publisher repeated",
+      [x["title"] for x in h] == ["Fed holds rates as Wall Street slips"], h)
 on.datetime = type("D", (datetime,), {"now": classmethod(lambda cls, tz=None: start.replace(tzinfo=tz))})
 check("every update is graded once", on.score(eng) == len(names) and on.score(eng) == 0)
 live = on.record(eng)["live"]

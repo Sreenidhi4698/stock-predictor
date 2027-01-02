@@ -104,11 +104,12 @@ def _new_resolutions(conn):
         first = total == row["n"]
         items.append(_item(
             "scorecard", "info",
-            ("First predictions scored" if first
-             else f"{row['n']} more predictions scored"),
-            f"Hit rate {row['hit']*100:.1f}% on these "
-            f"(a coin flip is 50%). {total} calls graded in total.",
-            href="/"))
+            ("First longer-range guesses checked" if first
+             else f"{row['n']} longer-range guesses checked"),
+            f"These guess whether a stock will be higher or lower after 7 or 30 "
+            f"trading days. {row['hit']*100:.0f} in 100 were right (a coin flip "
+            f"gets 50). {total:,} checked so far.",
+            href="/learn"))
     else:
         pending = conn.execute(text(
             "SELECT COUNT(*) FROM prediction_log WHERE resolved_on IS NULL")).scalar()
@@ -143,7 +144,7 @@ def _range_result(conn):
     cov = float(row["cov"])
     return [_item(
         "scorecard", "info", f"{cov:.0%} of prices landed in their predicted range",
-        f"{row['n']} stocks graded against the {row['target_date']:%d %b} close. "
+        f"We compared {row['n']} ranges with the real closing prices on {row['target_date']:%d %b}. "
         + ("The goal is 90%." if cov >= 0.8 else
            "The goal is 90%. A day this far below it means the whole market "
            "moved more than usual."),
@@ -211,13 +212,13 @@ def _rank_moves(conn):
 
     if entered:
         items.append(_item(
-            "ranking", "info", f"{len(entered)} entered the strongest decile",
+            "ranking", "info", f"{len(entered)} joined the strongest group",
             ", ".join(t.replace(".NS", "") for t in entered[:8])
             + (f" and {len(entered)-8} more" if len(entered) > 8 else ""),
             href="/screener"))
     if left:
         items.append(_item(
-            "ranking", "info", f"{len(left)} left the strongest decile",
+            "ranking", "info", f"{len(left)} left the strongest group",
             ", ".join(t.replace(".NS", "") for t in left[:8])
             + (f" and {len(left)-8} more" if len(left) > 8 else ""),
             href="/screener"))
