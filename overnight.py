@@ -173,7 +173,10 @@ def overnight_moves(world, sessions, target):
 
 
 def check_ready(world, us_day):
-    """Refuse a blank close. A missing day is a US holiday, which is fine."""
+    """Refuse a blank close, unless US shares have no entry at all that day.
+    That is a US holiday: nothing moved, and a blank elsewhere is a placeholder."""
+    if not any(us_day in world[k].index for k in ("sp", "inda") if k in world):
+        return
     for key, s in world.items():
         if us_day in s.index and not np.isfinite(s[us_day]):
             raise NotReady(f"{FACTORS[key][1]}: no close yet for {us_day.date()}")

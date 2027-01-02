@@ -148,7 +148,7 @@ async def get_market_structure():
     engine = get_engine()
     try:
         df = pd.read_sql(
-            "SELECT ticker, sector FROM ticker_registry WHERE is_active = 1",
+            "SELECT ticker, sector, company_name FROM ticker_registry WHERE is_active = 1",
             engine)
         combined_map = {}
         for _, row in df.iterrows():
@@ -159,7 +159,8 @@ async def get_market_structure():
             return {"sectors": market_map()}
         for sector in combined_map:
             combined_map[sector] = sorted(set(combined_map[sector]))
-        return {"sectors": combined_map}
+        names = {t: n for t, n in zip(df["ticker"], df["company_name"]) if n}
+        return {"sectors": combined_map, "names": names}
     except Exception:
         return {"sectors": market_map()}
 

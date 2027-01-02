@@ -69,8 +69,10 @@ try:
 except on.NotReady:
     refused = True
 check("a blank that cannot be filled stops the update", refused)
-on.check_ready({"sp": s}, pd.Timestamp("2027-01-06"))
-check("a day with no bar at all is a holiday", True)
+flat = pd.Series([1.0], index=pd.to_datetime(["2026-12-31"]))
+blank = pd.Series([1.0, np.nan], index=pd.to_datetime(["2026-12-31", "2027-01-01"]))
+on.check_ready({"sp": flat, "inda": flat, "vix": blank}, pd.Timestamp("2027-01-01"))
+check("a US holiday does not stop it, whatever Yahoo leaves blank", True)
 
 print("\n=== a real overnight link is found, and only from the past ===")
 rng = np.random.default_rng(3)
