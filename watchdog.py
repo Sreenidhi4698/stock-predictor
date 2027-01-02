@@ -150,6 +150,11 @@ def check(engine, rep):
                 text("SELECT source, checked_at, found FROM source_checks"))}
         except SQLAlchemyError:
             sources = {}
+        try:
+            newest_morning = as_date(c.execute(
+                text("SELECT MAX(as_of) FROM morning_market")).scalar())
+        except SQLAlchemyError:
+            newest_morning = None
         newest_call, total_calls, scored = c.execute(text("""
             SELECT MAX(made_on), COUNT(*), SUM(resolved_on IS NOT NULL)
               FROM prediction_log""")).fetchone()
@@ -218,6 +223,12 @@ def check(engine, rep):
             rep.fail("next-day ranges have stopped", detail)
         else:
             rep.ok("next-day ranges are being issued", detail)
+
+    # The morning update only sharpens those ranges, so losing it is a warning.
+    if newest_morning is not None:
+        behind = weekdays_between(newest_morning, today)
+        detail = f"newest from the {newest_morning} close, {behind} weekday(s) behind"
+        (rep.warn if behind > MAX_WEEKDAYS_WITHOUT_RANGES else rep.ok)("morning updates", detail)
 
     # 7. Are the news sources still answering?
     for source, label, serious in NEWS_SOURCES:

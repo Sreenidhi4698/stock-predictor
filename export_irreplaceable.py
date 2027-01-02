@@ -58,7 +58,8 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-TABLES = ["prediction_log", "prediction_log_corrections", "next_day_forecasts", "portfolio_transactions", "thesis"]
+TABLES = ["prediction_log", "prediction_log_corrections", "next_day_forecasts",
+          "morning_market", "morning_forecasts", "portfolio_transactions", "thesis"]
 FORMAT_VERSION = 1
 
 

@@ -75,6 +75,7 @@ STAGES = [
     ("thesis",    ["thesis.py", "--top", "50"],         "Build and store theses for the shortlist"),
     ("scorecard", ["prediction_log.py", "--scorecard"], "Print live track record"),
     ("nextday",   ["next_day.py", "--run"],            "Grade yesterday's ranges, issue tomorrow's"),
+    ("morning",   ["overnight.py", "--score"],         "Grade this morning's updates"),
     ("exits",     ["exits.py", "--check"],              "Review holdings against the exit policy"),
     ("digest",    ["digest.py"],                        "Assemble the daily Today digest"),
 ]

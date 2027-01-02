@@ -14,6 +14,7 @@ import news_feeds as nf
 import digest as dg
 import signals as sig
 import next_day as nd
+import overnight as on
 
 from db import get_engine, safe_url  # connection resolved in one place
 
@@ -594,10 +595,30 @@ async def get_next_day_scorecard():
 @app.get("/api/next-day/{ticker}")
 async def get_next_day(ticker: str):
     try:
-        return nd.for_ticker(get_engine(), ticker.upper())
+        engine, ticker = get_engine(), ticker.upper()
+        out = nd.for_ticker(engine, ticker)
+        with engine.connect() as c:
+            row = c.execute(text("SELECT company_name, sector FROM ticker_registry "
+                                 "WHERE ticker = :t"), {"t": ticker}).fetchone()
+        out["name"], out["industry"] = (row[0], row[1]) if row else (None, None)
+        f = out.get("forecast")
+        out["morning"] = (on.for_ticker(engine, ticker, f["as_of"], f["base_close"])
+                          if f else None)
+        out["morning_record"] = on.BACKTEST
+        return out
     except Exception as e:
         print(f"Next-day error: {e}")
         raise HTTPException(status_code=500, detail="Failed to load the range.")
+
+
+@app.get("/api/outlook")
+async def get_outlook():
+    """What is expected next session and why: the home page."""
+    try:
+        return on.outlook(get_engine())
+    except Exception as e:
+        print(f"Outlook error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to load the outlook.")
 
 
 # --- EXITS: WHEN TO SELL ---

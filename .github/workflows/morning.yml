@@ -1,0 +1,57 @@
+name: Morning update
+
+# What the world did overnight, turned into an update to each next-day range.
+# It can only be made after US markets close (21:10 UTC) and before India opens
+# (03:45 UTC). GitHub starts scheduled jobs anywhere from minutes to seven hours
+# late, so these are many chances to land in that window; overnight.py --due
+# lets one through and the rest exit in under a minute. At weekends the window
+# runs from Friday night to Monday morning.
+on:
+  schedule:
+    - cron: "37 0-3,14-23 * * *"
+  # These start promptly, unlike the schedule, so they are a second chance.
+  workflow_run:
+    workflows: ["Exchange news", "Nightly pipeline"]
+    types: [completed]
+  push:
+    branches: [master]
+    paths: [overnight.py, .github/workflows/morning.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: morning-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MARKET_DB_URL: ${{ secrets.MARKET_DB_URL }}
+      PYTHONUTF8: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -q -r requirements.txt
+
+      - name: Is an update due?
+        id: due
+        run: python overnight.py --due >> "$GITHUB_OUTPUT"
+
+      # First, so the headlines beside the reasons are from the same night.
+      # Without the language model they are stored unscored, which is fine.
+      - name: World news
+        if: steps.due.outputs.run == 'true'
+        continue-on-error: true
+        run: python news_feeds.py --macro --limit 15
+
+      - name: Update
+        if: steps.due.outputs.run == 'true'
+        run: python overnight.py --run | tee -a "$GITHUB_STEP_SUMMARY"

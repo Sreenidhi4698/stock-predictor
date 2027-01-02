@@ -88,6 +88,17 @@ else:
           f"driver returned {type(raw).__name__} for a DATE column; "
           "MySQL/TiDB return datetime.date")
 
+print("\n=== the outlook works before any morning update ===")
+with eng.begin() as c:
+    c.execute(text("CREATE TABLE next_day_forecasts (ticker TEXT, as_of DATE, base_close REAL, low_return REAL, high_return REAL, target_date DATE, actual_return REAL, inside INT, model_version TEXT)"))
+    c.execute(text("INSERT INTO next_day_forecasts VALUES ('X.NS','2026-11-19',10.5,-.03,.03,NULL,NULL,NULL,'range-v2')"))
+r = client.get("/api/outlook")
+check("home page outlook", r.status_code == 200 and r.json()["available"] and r.json()["market"] is None,
+      str(r.status_code))
+r = client.get("/api/next-day/X.NS")
+check("stock page names the company and has no update yet", r.status_code == 200
+      and r.json()["name"] == "Example Ltd" and r.json()["morning"] is None, str(r.status_code))
+
 print("\n=== jit trigger no longer shells out ===")
 r = client.post("/api/asset/jit-trigger/X.NS")
 check("known ticker -> ready", r.status_code == 200 and r.json()["status"] == "ready")
