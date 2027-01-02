@@ -92,7 +92,7 @@ def record_check(engine, source, found, detail=""):
 
 # --- FETCH -------------------------------------------------------------------
 
-def _get(url, params=None, tries=2):
+def _get(url, params=None, tries=3):
     for attempt in range(tries):
         try:
             r = requests.get(url, params=params, headers=HEADERS, timeout=40)
@@ -101,7 +101,7 @@ def _get(url, params=None, tries=2):
         except requests.RequestException:
             if attempt == tries - 1:
                 raise
-            time.sleep(3)
+            time.sleep(5 * (attempt + 1))
 
 
 def _api(path, start, end):
@@ -257,7 +257,11 @@ def update(engine):
         rows, via = fetch_meetings(today - timedelta(days=5),
                                    today + timedelta(days=LOOKAHEAD_DAYS), symbol_of)
         n = store_meetings(engine, rows, universe)
-        record_check(engine, "results_dates", n, via)
+        # The RSS file is emptied overnight and never lists the weeks ahead, so an
+        # answer from it is not proof that we know the coming results dates.
+        # Leaving the last full check's time alone lets the watchdog notice.
+        if via == "api":
+            record_check(engine, "results_dates", n, via)
         print(f"[results] {n} results dates, past week and ahead (via {via})")
     except Exception as e:
         print(f"[results] FAILED: {type(e).__name__}: {str(e)[:200]}")

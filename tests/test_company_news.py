@@ -205,5 +205,21 @@ check("corrects the grade, not the prediction",
       abs(new[0] - .02) < 1e-9 and new[1] == 1 and new[2] == 100 and new[3] == .01)
 check("keeps the old grade", len(old) == 1 and old[0][0] == -.49)
 
+print("\n=== a backup feed does not count as a full check ===")
+checked = []
+ce.ensure_schema = lambda e: None
+ce._universe = lambda e: ({"A.NS"}, {})
+ce._insert = ce.store_meetings = lambda *a, **k: 0
+ce.record_check = lambda e, source, n, d="": checked.append(source)
+with eng.begin() as c:
+    c.execute(sa.text("CREATE TABLE company_filings (filed_at TEXT)"))
+ce.fetch_filings = lambda *a: ([], "rss")
+ce.fetch_meetings = lambda *a: ([], "rss")
+ce.update(eng)
+check("results dates from RSS leave the last full check alone", "results_dates" not in checked, checked)
+ce.fetch_meetings = lambda *a: ([], "api")
+ce.update(eng)
+check("the full list counts", "results_dates" in checked)
+
 print("\nCOMPANY NEWS TESTS PASSED" if ok else "\nCOMPANY NEWS TESTS FAILED")
 sys.exit(0 if ok else 1)
