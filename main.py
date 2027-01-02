@@ -16,7 +16,7 @@ import signals as sig
 import next_day as nd
 import overnight as on
 
-from db import get_engine, safe_url  # connection resolved in one place
+from db import get_engine  # connection resolved in one place
 
 app = FastAPI(title="Nexus Quant Engine API")
 
@@ -723,13 +723,15 @@ async def health():
             latest = str(c.execute(text("SELECT MAX(date) FROM daily_stock_data")).scalar())
             db_ok = True
     except Exception as e:
-        err = str(e)[:200]
+        # Anyone can read this page, and a driver's message names the host and
+        # user it failed on. The detail goes to the private log only.
+        print(f"Health check failed: {e}")
+        err = "database unreachable"
     return {
         "status": "ok" if db_ok else "degraded",
         "database": db_ok,
         "latest_bar": latest,
         "allowed_origins": ALLOWED_ORIGINS,
-        "database_url": safe_url(),          # password masked
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "error": err,
     }

@@ -69,8 +69,17 @@ def check(label, cond, extra=""):
 print("\n=== reads ===")
 r = client.get("/api/health")
 check("health 200", r.status_code == 200, f"db={r.json().get('database')}")
-check("health masks the password", ":***@" in r.json().get("database_url", "")
-      or r.json().get("database_url", "").startswith("sqlite"))
+check("health does not say where the database is",
+      "database_url" not in r.json() and "sqlite" not in r.text)
+working = main.get_engine
+def broken():
+    raise RuntimeError("Access denied for user 'someuser'@'db.example.com'")
+main.get_engine = broken
+r = client.get("/api/health")
+main.get_engine = working
+check("a failed connection is reported without the address or username",
+      r.json()["database"] is False and r.json()["error"]
+      and "someuser" not in r.text and "db.example.com" not in r.text, r.text)
 for ep in ("/api/rankings?horizon=30&limit=5", "/api/scorecard"):
     r = client.get(ep)
     check(f"GET {ep.split('?')[0]}", r.status_code == 200, f"status={r.status_code}")

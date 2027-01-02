@@ -293,8 +293,9 @@ Ordered by how often each is the cause.
 | Data is days stale | Check the Actions tab — the nightly run failed or was skipped |
 | Deploy fails on function size | Something in the API import path pulled in a pipeline dependency |
 
-`GET /api/health` reports database reachability and the latest bar, with the
-password masked.
+`GET /api/health` reports database reachability and the latest bar. It is public,
+so it never names the database or its user; the reason for a failed connection
+is in the Vercel function log.
 
 ---
 
